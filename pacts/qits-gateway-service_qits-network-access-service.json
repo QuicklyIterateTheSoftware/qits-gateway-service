@@ -1,0 +1,324 @@
+{
+  "consumer": {
+    "name": "qits-gateway-service"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-network-access-service",
+            "operationId": "getEdgePeers"
+          },
+          "qits-trigger": {
+            "app": "qits-gateway-service",
+            "event": "StartupEvent",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "StartupEvent: getEdgePeers",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a device peer behind an announced private edge"
+        }
+      ],
+      "request": {
+        "headers": {
+          "Authorization": [
+            "Bearer pact"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^Bearer .+$"
+                }
+              ]
+            }
+          }
+        },
+        "method": "GET",
+        "path": "/network-access/api/private-edges/qits-gateway/peers"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "peers": [
+              {
+                "kind": "DEVICE",
+                "name": "laptop",
+                "peerId": "00000000-0000-4000-8000-000000000001",
+                "publicKey": "AAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+                "tunnelIp": "100.96.0.10"
+              }
+            ],
+            "revision": "3f2a9c"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.peers": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "min": 1
+                }
+              ]
+            },
+            "$.peers[*].kind": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.peers[*].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.peers[*].peerId": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                }
+              ]
+            },
+            "$.peers[*].publicKey": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[A-Za-z0-9+/]{43}=$"
+                }
+              ]
+            },
+            "$.peers[*].tunnelIp": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{1,3}(\\.\\d{1,3}){3}$"
+                }
+              ]
+            },
+            "$.revision": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-network-access-service",
+            "operationId": "getEdgePeers"
+          },
+          "qits-trigger": {
+            "app": "qits-gateway-service",
+            "kind": "schedule",
+            "schedule": "peer long-poll"
+          }
+        }
+      },
+      "description": "peer long-poll: getEdgePeers (after a revision)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a device peer behind an announced private edge"
+        }
+      ],
+      "request": {
+        "headers": {
+          "Authorization": [
+            "Bearer pact"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^Bearer .+$"
+                }
+              ]
+            }
+          },
+          "query": {
+            "after": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": ".+"
+                }
+              ]
+            }
+          }
+        },
+        "method": "GET",
+        "path": "/network-access/api/private-edges/qits-gateway/peers",
+        "query": {
+          "after": [
+            "stale-revision"
+          ],
+          "wait": [
+            "25s"
+          ]
+        }
+      },
+      "response": {
+        "body": {
+          "content": {
+            "peers": [
+              {
+                "kind": "DEVICE",
+                "name": "laptop",
+                "peerId": "00000000-0000-4000-8000-000000000001",
+                "publicKey": "AAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+                "tunnelIp": "100.96.0.10"
+              }
+            ],
+            "revision": "3f2a9c"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.peers": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "min": 1
+                }
+              ]
+            },
+            "$.peers[*].kind": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.peers[*].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.peers[*].peerId": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                }
+              ]
+            },
+            "$.peers[*].publicKey": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[A-Za-z0-9+/]{43}=$"
+                }
+              ]
+            },
+            "$.peers[*].tunnelIp": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{1,3}(\\.\\d{1,3}){3}$"
+                }
+              ]
+            },
+            "$.revision": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-network-access-service"
+  }
+}

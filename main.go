@@ -1,5 +1,12 @@
-// Command qits-gateway-service is the platform's WireGuard gateway (qits-3259).
-// This skeleton serves its health probes only.
+// Command qits-gateway-service is the platform's WireGuard gateway: it holds
+// the tunnel peers dial, and forwards their flows into qits-private from its
+// own address there (qits-3259).
+//
+// WireGuard and the TCP/IP stack both run in this process (wireguard-go on a
+// gVisor netstack), so the container needs no NET_ADMIN, no sysctl and no
+// root. Production code imports no qits module, so a dependency bump of a qits
+// library never redeploys the gateway; every redeploy resets the flows in
+// flight.
 package main
 
 import (
@@ -10,11 +17,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"qits.wohlben.eu/qits-gateway-service/internal/app"
 	"qits.wohlben.eu/qits-gateway-service/internal/config"
-	"qits.wohlben.eu/qits-gateway-service/internal/health"
+	"qits.wohlben.eu/qits-gateway-service/internal/idp"
+	"qits.wohlben.eu/qits-gateway-service/internal/logx"
+	"qits.wohlben.eu/qits-gateway-service/internal/peers"
 )
 
 func main() {
@@ -27,24 +38,68 @@ func main() {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("logger", "qits.gateway"))
+	tokens := &idp.Source{URL: cfg.IdpURL, ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret}
+
+	level := slog.LevelInfo
+	if strings.EqualFold(os.Getenv("QITS_GATEWAY_LOG_LEVEL"), "debug") {
+		level = slog.LevelDebug
+	}
+	var exporter *logx.Exporter
+	if cfg.TelemetryEndpoint != "" {
+		exporter = &logx.Exporter{
+			Endpoint: cfg.TelemetryEndpoint, Auth: tokens, Service: cfg.Application,
+			OnError: func(err error) { fmt.Fprintln(os.Stderr, "qits-gateway-service: log export failed:", err) },
+		}
+	}
+	logs := logx.New(os.Stdout, level, exporter)
+	log := logs.Logger("qits.gateway")
+	slog.SetDefault(log)
+
+	exportCtx, stopExport := context.WithCancel(context.Background())
+	exported := make(chan struct{})
+	if exporter != nil {
+		go func() { exporter.Run(exportCtx); close(exported) }()
+	} else {
+		close(exported)
+	}
+	defer func() { stopExport(); <-exported }()
+
+	poller := &peers.Client{BaseURL: cfg.NetworkAccessURL, Application: cfg.Application, Auth: tokens}
+	g, err := app.Start(app.Options{
+		Config: cfg, Poller: poller,
+		Log: log, PeerLog: logs.Logger(peers.Logger), FlowLog: logs.Logger("qits.gateway.flow"),
+	})
+	if err != nil {
+		return err
+	}
+	defer g.Close()
+
 	mux := http.NewServeMux()
-	(&health.Probes{}).Register(mux)
+	g.Probes.Register(mux)
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
+
+	go g.Run(ctx)
+
 	select {
 	case <-ctx.Done():
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+			return fmt.Errorf("health listener: %w", err)
 		}
 	}
+	log.Info("stopping")
 	shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdown)
+	_ = srv.Shutdown(shutdown)
+	if err := g.Peers.Sync(); err != nil {
+		log.Warn("the endpoints could not be saved at stop", "error", err)
+	}
+	return nil
 }
