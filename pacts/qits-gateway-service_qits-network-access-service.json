@@ -153,6 +153,259 @@
         "references": {
           "qits-call": {
             "app": "qits-network-access-service",
+            "operationId": "getPrivateEdge"
+          },
+          "qits-trigger": {
+            "app": "qits-gateway-service",
+            "event": "StartupEvent",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "StartupEvent: getPrivateEdge",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "an announced private edge"
+        }
+      ],
+      "request": {
+        "headers": {
+          "Authorization": [
+            "Bearer pact"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^Bearer .+$"
+                }
+              ]
+            }
+          }
+        },
+        "method": "GET",
+        "path": "/network-access/api/private-edge"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "publicKey": "AAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc="
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.publicKey": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[A-Za-z0-9+/]{43}=$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-network-access-service",
+            "operationId": "reportPrivateEdge"
+          },
+          "qits-trigger": {
+            "app": "qits-gateway-service",
+            "event": "StartupEvent",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "StartupEvent: reportPrivateEdge",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "an announced private edge"
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "dnsAddress": "100.96.0.1",
+            "domain": "wohlben.eu",
+            "listenPort": 47812,
+            "mtu": 1380,
+            "publicAddress": "46.224.171.33",
+            "publicKey": "AAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=",
+            "reportedAt": "2026-12-06T12:00:00Z",
+            "routedCidrs": [
+              "10.231.0.0/20"
+            ],
+            "tunnelAddress": "100.96.0.1",
+            "tunnelCidr": "100.96.0.0/24"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer pact"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.dnsAddress": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{1,3}(\\.\\d{1,3}){3}$"
+                }
+              ]
+            },
+            "$.domain": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.listenPort": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.mtu": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.publicAddress": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{1,3}(\\.\\d{1,3}){3}$"
+                }
+              ]
+            },
+            "$.publicKey": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[A-Za-z0-9+/]{43}=$"
+                }
+              ]
+            },
+            "$.reportedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+                }
+              ]
+            },
+            "$.routedCidrs": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "min": 1
+                }
+              ]
+            },
+            "$.routedCidrs[*]": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{1,3}(\\.\\d{1,3}){3}/\\d{1,2}$"
+                }
+              ]
+            },
+            "$.tunnelAddress": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{1,3}(\\.\\d{1,3}){3}$"
+                }
+              ]
+            },
+            "$.tunnelCidr": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{1,3}(\\.\\d{1,3}){3}/\\d{1,2}$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^Bearer .+$"
+                }
+              ]
+            }
+          }
+        },
+        "method": "PUT",
+        "path": "/network-access/api/private-edges/qits-gateway"
+      },
+      "response": {
+        "status": 204
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-network-access-service",
             "operationId": "getEdgePeers"
           },
           "qits-trigger": {

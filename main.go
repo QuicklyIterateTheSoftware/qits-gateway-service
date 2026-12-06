@@ -26,6 +26,7 @@ import (
 	"qits.wohlben.eu/qits-gateway-service/internal/idp"
 	"qits.wohlben.eu/qits-gateway-service/internal/logx"
 	"qits.wohlben.eu/qits-gateway-service/internal/peers"
+	"qits.wohlben.eu/qits-gateway-service/internal/report"
 )
 
 func main() {
@@ -85,6 +86,21 @@ func run() error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
 
+	reporter := &report.Reporter{
+		Client: &report.Client{BaseURL: cfg.NetworkAccessURL, Application: cfg.Application, Auth: tokens},
+		Key:    g.Key,
+		Fixed: report.Report{
+			ListenPort:    cfg.ListenPort,
+			TunnelAddress: cfg.TunnelAddress().String(),
+			TunnelCidr:    cfg.Address.Masked().String(),
+			DNSAddress:    cfg.TunnelAddress().String(),
+			MTU:           cfg.MTU,
+			Domain:        cfg.Domain,
+			RoutedCidrs:   cidrs(cfg),
+		},
+		Domain: cfg.Domain, Override: cfg.PublicAddress, Log: log,
+	}
+	go reporter.Run(ctx)
 	go g.Run(ctx)
 
 	select {
@@ -102,4 +118,12 @@ func run() error {
 		log.Warn("the endpoints could not be saved at stop", "error", err)
 	}
 	return nil
+}
+
+func cidrs(c config.Config) []string {
+	out := make([]string, 0, len(c.RoutedCIDRs))
+	for _, p := range c.RoutedCIDRs {
+		out = append(out, p.String())
+	}
+	return out
 }

@@ -23,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-gateway-service/internal/health"
 	"qits.wohlben.eu/qits-gateway-service/internal/idp"
 	"qits.wohlben.eu/qits-gateway-service/internal/peers"
+	"qits.wohlben.eu/qits-gateway-service/internal/report"
 )
 
 const (
@@ -30,10 +31,13 @@ const (
 	networkAccess = "qits-network-access-service"
 
 	// The provider states, as qits-network-access names them (ProviderStates.java).
+	anAnnouncedPrivateEdge = "an announced private edge"
 	aDevicePeer            = "a device peer behind an announced private edge"
 
 	uuidRegex  = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+	isoInstant = `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$`
 	ipv4       = `^\d{1,3}(\.\d{1,3}){3}$`
+	cidr       = `^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$`
 	wgKey      = `^[A-Za-z0-9+/]{43}=$`
 )
 
@@ -59,6 +63,55 @@ var bearer = matchers.Term("Bearer pact", `^Bearer .+$`)
 func networkAccessPact() contracts.ConsumerPact {
 	startup := contracts.OnEvent("StartupEvent")
 	return contracts.ConsumerPact{Consumer: consumerName, Provider: networkAccess, Rows: []contracts.Row{
+		{
+			Trigger: startup, State: anAnnouncedPrivateEdge, OperationID: "getPrivateEdge",
+			Client: "internal/report.Client.CurrentEdge",
+			Exchange: func(i *consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
+				return i.WithRequest("GET", "/network-access/api/private-edge", func(b *consumer.V4RequestBuilder) {
+					b.Header("Authorization", bearer)
+				}).WillRespondWith(200, func(b *consumer.V4ResponseBuilder) {
+					b.Header("Content-Type", matchers.Term("application/json", "application/json.*"))
+					b.JSONBody(map[string]any{"publicKey": matchers.Term("AAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc=", wgKey)})
+				})
+			},
+			Call: func(ctx context.Context, base string) error {
+				key, found, err := (&report.Client{BaseURL: base, Application: "qits-gateway", Auth: plain{}}).CurrentEdge(ctx)
+				if err == nil && (!found || key == "") {
+					err = fmt.Errorf("no private edge read")
+				}
+				return err
+			},
+		},
+		{
+			Trigger: startup, State: anAnnouncedPrivateEdge, OperationID: "reportPrivateEdge",
+			Client: "internal/report.Client.Put",
+			Exchange: func(i *consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
+				return i.WithRequest("PUT", "/network-access/api/private-edges/qits-gateway", func(b *consumer.V4RequestBuilder) {
+					b.Header("Authorization", bearer)
+					b.Header("Content-Type", matchers.S("application/json"))
+					b.JSONBody(map[string]any{
+						"publicKey":     matchers.Term(gatewayKey, wgKey),
+						"publicAddress": matchers.Term("46.224.171.33", ipv4),
+						"listenPort":    matchers.Like(47812),
+						"tunnelAddress": matchers.Term("100.96.0.1", ipv4),
+						"tunnelCidr":    matchers.Term("100.96.0.0/24", cidr),
+						"dnsAddress":    matchers.Term("100.96.0.1", ipv4),
+						"mtu":           matchers.Like(1380),
+						"domain":        matchers.Like("wohlben.eu"),
+						"routedCidrs":   matchers.EachLike(matchers.Term("10.231.0.0/20", cidr), 1),
+						"reportedAt":    matchers.Term("2026-12-06T12:00:00Z", isoInstant),
+					})
+				}).WillRespondWith(204)
+			},
+			Call: func(ctx context.Context, base string) error {
+				return (&report.Client{BaseURL: base, Application: "qits-gateway", Auth: plain{}}).Put(ctx, report.Report{
+					PublicKey: gatewayKey, PublicAddress: "46.224.171.33", ListenPort: 47812,
+					TunnelAddress: "100.96.0.1", TunnelCidr: "100.96.0.0/24", DNSAddress: "100.96.0.1", MTU: 1380,
+					Domain: "wohlben.eu", RoutedCidrs: []string{"10.231.0.0/20"},
+					ReportedAt: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC),
+				})
+			},
+		},
 		peersRow(startup, "", ""),
 		peersRow(contracts.OnSchedule("peer long-poll"), "stale-revision", "(after a revision)"),
 	}}
