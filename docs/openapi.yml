@@ -1,0 +1,77 @@
+# qits-gateway-service: health only. The gateway serves no API; peers reach it over WireGuard
+# (UDP 47812 once it holds the tunnel). contracts.CheckOpenAPI (contracts/) keeps this document in
+# step with the routes.
+---
+openapi: 3.1.0
+info:
+  title: qits-gateway
+  version: "1"
+  description: The WireGuard gateway's health probes, in the shape a Quarkus service answers.
+paths:
+  /gateway/q/health:
+    get:
+      operationId: getHealth
+      summary: Liveness and readiness checks together
+      responses:
+        "200":
+          $ref: "#/components/responses/Up"
+        "503":
+          $ref: "#/components/responses/Down"
+  /gateway/q/health/live:
+    get:
+      operationId: getLiveness
+      summary: "UP while the WireGuard device runs"
+      responses:
+        "200":
+          $ref: "#/components/responses/Up"
+        "503":
+          $ref: "#/components/responses/Down"
+  /gateway/q/health/ready:
+    get:
+      operationId: getReadiness
+      summary: "UP once the device is up, UDP is bound and a peer set is applied"
+      description: >-
+        The peer set is the saved snapshot (none on a cold boot) or network-access' answer, so the
+        gateway is ready without network-access.
+      responses:
+        "200":
+          $ref: "#/components/responses/Up"
+        "503":
+          $ref: "#/components/responses/Down"
+components:
+  responses:
+    Up:
+      description: Every check is UP
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Health"
+    Down:
+      description: A check is DOWN
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Health"
+  schemas:
+    Health:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN]
+        checks:
+          type: array
+          items:
+            type: object
+            required: [name, status]
+            properties:
+              name:
+                type: string
+              status:
+                type: string
+                enum: [UP, DOWN]
+              data:
+                type: object
+                additionalProperties:
+                  type: string

@@ -1,0 +1,4 @@
+.git
+.qits-reports
+*.test
+contracts

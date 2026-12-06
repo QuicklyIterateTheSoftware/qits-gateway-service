@@ -1,0 +1,20 @@
+# How this repository releases: the packaged go-service recipe (qits-ci-service
+# ci/src/main/resources/release-archetypes/go-service.yml). QA vets and tests both modules (the
+# root and contracts/) and builds the image; a release pushes the image with its SBOM.
+archetype: go-service
+
+artifacts:
+  - { type: docker, name: qits/qits-gateway, sbom: .sbom/sbom.json }
+  # The OpenAPI document: health only. contracts.CheckOpenAPI keeps it in step with the routes.
+  - { type: docs, name: "@apidocs/qits-gateway", path: docs/openapi.yml }
+
+# THE CONTRACTS. The gateway is no provider: nobody calls it. Its own calls are pacted by the
+# contracts/ module (TestOwnPacts, and the call guard TestEveryCallHasAPact):
+# - qits-network-access-service: the report (PUT private-edges/{application}), the private edge it
+#   checks its key against (GET private-edge) and the peer long-poll;
+# - qits-idp-service: the client-credentials token, made by internal/idp with the standard library.
+contracts:
+  application: qits-gateway
+  pacts:
+    qits-network-access-service: { packages: [maven] }
+    qits-idp-service: { packages: [maven] }

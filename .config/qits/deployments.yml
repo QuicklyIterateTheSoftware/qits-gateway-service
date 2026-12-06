@@ -1,0 +1,29 @@
+# How qits-deployments deploys this repository. It reads this file from the git host at the built
+# sha, so the answer travels with the commit.
+#
+# STANDBY (qits-3259 T3.1). The gateway runs on qits-private and holds no tunnel yet: it declares no
+# publish, no `takes_over_publishes_from` and no mount of the private edge's WireGuard volume. It
+# generates a key of its own, keeps network-access' peers in step, and does not report itself while
+# network-access names the private edge with another key (README.md, "Standby and cutover"). The
+# cutover (T3.6) adds the publish of 47812/udp, `takes_over_publishes_from: qits-edge-private` and
+# the read-only mount `shared:qits-edge-private-wireguard:/import/edge-wireguard:ro`.
+application: qits-gateway
+
+exposure: private
+
+health_path: /gateway/q/health/ready
+
+# STOP-FIRST: two tasks with one key would fight over every peer's endpoint. A release resets every
+# flow through the tunnel, so the gateway releases only when its own code changes.
+update_order: stop-first
+stop_grace_period: 5s
+
+# private.key, key.json and peers.json (the peers with their last endpoints). A private volume is
+# named `<application>-<name>`: `qits-gateway-state`.
+volumes: private:state:/state
+
+# One Go process; WireGuard and the TCP/IP stack run in it.
+memory: 128m
+
+# Its own idp client: the bearer for network-access and for the log export.
+resources: idp:client
