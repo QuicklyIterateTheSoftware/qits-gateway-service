@@ -5,9 +5,11 @@ archetype: go-service
 
 artifacts:
   - { type: docker, name: qits/qits-gateway, sbom: .sbom/sbom.json }
-  # The OpenAPI document: health only. contracts.CheckOpenAPI keeps it in step with the routes.
-  - { type: docs, name: "@apidocs/qits-gateway", path: docs/openapi.yml }
 
+# NO OPENAPI DOCUMENT: the gateway serves no API, only its health probes, which qits-githost-goservice
+# leaves out of its document too. Without docs/openapi.yml the golden-master coverage check does
+# not apply.
+#
 # THE CONTRACTS. The gateway is no provider: nobody calls it. Its own calls are pacted by the
 # contracts/ module (TestOwnPacts, and the call guard TestEveryCallHasAPact):
 # - qits-network-access-service: the report (PUT private-edges/{application}), the private edge it

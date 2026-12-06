@@ -1,6 +1,7 @@
 // Package contracts_test holds the gateway's contracts to the platform's
 // contract tooling (qits-integrations-golib contracts): its own consumer
-// pacts, the call guard and the OpenAPI check.
+// pacts and the call guard. There is no OpenAPI check: the gateway serves no
+// API, only its health probes, which are not documented.
 //
 // It is a module of its own, so the production module requires no qits module
 // and a bump of a qits library moves only this go.mod (qits-3259).
@@ -20,7 +21,6 @@ import (
 	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
 
-	"qits.wohlben.eu/qits-gateway-service/internal/health"
 	"qits.wohlben.eu/qits-gateway-service/internal/idp"
 	"qits.wohlben.eu/qits-gateway-service/internal/peers"
 	"qits.wohlben.eu/qits-gateway-service/internal/report"
@@ -40,13 +40,6 @@ const (
 	cidr       = `^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$`
 	wgKey      = `^[A-Za-z0-9+/]{43}=$`
 )
-
-// TestOpenAPI keeps docs/openapi.yml in step with the routes.
-func TestOpenAPI(t *testing.T) {
-	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{Register: func(m contracts.Mux) {
-		(&health.Probes{}).Register(m)
-	}})
-}
 
 // plain sends a request with a fixed bearer: the pact holds the call, not the token.
 type plain struct{}

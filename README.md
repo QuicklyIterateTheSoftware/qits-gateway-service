@@ -39,7 +39,8 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
   as OTLP/HTTP JSON, to qits-observability with the gateway's bearer.
 - **Health.** `/gateway/q/health/live`, `/ready` and `/gateway/q/health` on port 8080. Ready means:
   the device runs (so UDP is bound) and a peer set is applied. The saved snapshot counts, and on a
-  cold boot no snapshot is the empty set, so the gateway is ready without network-access.
+  cold boot no snapshot is the empty set, so the gateway is ready without network-access. The
+  probes are not in an OpenAPI document: the gateway serves no API.
 
 ## The key
 

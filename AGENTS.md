@@ -22,5 +22,6 @@ No test skips: a test runs or fails.
   (`internal/key`).
 - **Peers change one at a time.** Never `replace_peers` on the device.
 - **Contracts are the library's.** A new outbound call needs a row in `contracts/contracts_test.go`
-  (`TestEveryCallHasAPact`); a new route needs its operation in `docs/openapi.yml` (`TestOpenAPI`).
+  (`TestEveryCallHasAPact`). The gateway serves no API, so it has no OpenAPI document; an API
+  added later needs `docs/openapi.yml`, `TestOpenAPI` and golden masters for every operation.
 - The module path is `qits.<QITS_DOMAIN>/qits-gateway-service`; addresses come from the environment.
