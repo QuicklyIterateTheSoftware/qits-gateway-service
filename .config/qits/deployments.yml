@@ -3,10 +3,12 @@
 #
 # STANDBY (qits-3259 T3.1). The gateway runs on qits-private and holds no tunnel yet: it declares no
 # publish, no `takes_over_publishes_from` and no mount of the private edge's WireGuard volume. It
-# generates a key of its own, keeps network-access' peers in step, and does not report itself while
-# network-access names the private edge with another key (README.md, "Standby and cutover"). The
-# cutover (T3.6) adds the publish of 47812/udp, `takes_over_publishes_from: qits-edge-private` and
-# the read-only mount `shared:qits-edge-private-wireguard:/import/edge-wireguard:ro`.
+# generates a key of its own, keeps network-access' peers in step, and never reports itself: without
+# the mount at /import/edge-wireguard it runs standby, and deletes its own network-access row at
+# start, so redeploying this file is also the rollback of the cutover (README.md, "Standby and
+# cutover"). The cutover (T3.6) adds the publish of 47812/udp,
+# `takes_over_publishes_from: qits-edge-private` and the read-only mount
+# `shared:qits-edge-private-wireguard:/import/edge-wireguard:ro`.
 application: qits-gateway
 
 exposure: private

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,14 @@ type Config struct {
 	StateDir string
 	// ImportDir is the edge's WireGuard volume, mounted read-only.
 	ImportDir string
+	// HoldsTunnel is true when this deployment holds the tunnel: its spec
+	// mounts the edge's volume at ImportDir, which only the cutover spec
+	// does, together with the publish of the UDP port. False is standby:
+	// the gateway never reports itself, whatever its state volume says.
+	// QITS_GATEWAY_HOLDS_TUNNEL=true|false overrides the mount check.
+	HoldsTunnel bool
+	// HoldsTunnelBy says how HoldsTunnel was decided, for the start log.
+	HoldsTunnelBy string
 
 	// ListenPort is the UDP port WireGuard binds.
 	ListenPort int
@@ -163,6 +172,21 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 	} else {
 		c.TelemetryEndpoint = "https://observability.qits." + c.Domain + "/observability/api/otel"
 	}
+	if v := get("QITS_GATEWAY_HOLDS_TUNNEL", ""); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("QITS_GATEWAY_HOLDS_TUNNEL is %q, not true or false", v))
+		}
+		c.HoldsTunnel, c.HoldsTunnelBy = b, "QITS_GATEWAY_HOLDS_TUNNEL"
+	} else {
+		mounted, err := mountPoint(c.ImportDir)
+		c.HoldsTunnel, c.HoldsTunnelBy = mounted, "a mount at "+c.ImportDir
+		if err != nil {
+			c.HoldsTunnelBy = "no readable mount table (" + err.Error() + "), so standby"
+		} else if !mounted {
+			c.HoldsTunnelBy = "no mount at " + c.ImportDir
+		}
+	}
 	c.ServiceName = get("OTEL_SERVICE_NAME", c.Application)
 	for _, part := range strings.Split(get("OTEL_RESOURCE_ATTRIBUTES", ""), ",") {
 		k, v, ok := strings.Cut(part, "=")
@@ -182,6 +206,28 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		c.PollWait = d
 	}
 	return c, errors.Join(errs...)
+}
+
+// mountInfo is the process' mount table; a variable for the tests.
+var mountInfo = func() ([]byte, error) { return os.ReadFile("/proc/self/mountinfo") }
+
+// mountPoint says whether dir is a mount point. The fifth field of a
+// mountinfo line is the mount point, with space, tab, newline and backslash
+// written as octal escapes.
+func mountPoint(dir string) (bool, error) {
+	raw, err := mountInfo()
+	if err != nil {
+		return false, err
+	}
+	want := filepath.Clean(dir)
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(line)
+		if len(f) > 4 && filepath.Clean(unescape.Replace(f[4])) == want {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // TunnelAddress is the gateway's own address in the tunnel: 100.96.0.1.

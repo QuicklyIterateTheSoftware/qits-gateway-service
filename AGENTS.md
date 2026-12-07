@@ -19,7 +19,9 @@ No test skips: a test runs or fails.
 - **No NET_ADMIN, no TUN, no root.** Packets stay in the gVisor stack.
 - **No open mode.** Without the idp client the gateway does not start.
 - **Never report a key peers do not know** (`internal/report`), and never replace a reported key
-  (`internal/key`).
+  (`internal/key`) while the gateway holds the tunnel.
+- **A standby gateway never reports** (`config.HoldsTunnel` false: no mount at the import
+  directory). It clears the reported mark and deletes its own network-access row.
 - **Peers change one at a time.** Never `replace_peers` on the device.
 - **Contracts are the library's.** A new outbound call needs a row in `contracts/contracts_test.go`
   (`TestEveryCallHasAPact`). The gateway serves no API, so it has no OpenAPI document; an API

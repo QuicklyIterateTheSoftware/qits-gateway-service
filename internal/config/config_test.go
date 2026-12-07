@@ -63,3 +63,49 @@ func TestOpenTelemetryIdentity(t *testing.T) {
 		t.Fatalf("got %q %v", c.ServiceName, c.ResourceAttributes)
 	}
 }
+
+// Standby unless the edge's volume is mounted at the import directory; the
+// setting overrides the mount check.
+func TestHoldsTunnel(t *testing.T) {
+	base := map[string]string{
+		"QITS_DOMAIN": "example.test", "QITS_ENVIRONMENT": "dev",
+		"QITS_RESOURCE_IDP_CLIENT_ID": "id", "QITS_RESOURCE_IDP_CLIENT_SECRET": "secret",
+	}
+	table := "22 1 0:21 / / rw - overlay overlay rw\n" +
+		"25 22 8:1 /qits-gateway-state/_data /state rw - ext4 /dev/sda1 rw\n"
+	cases := []struct {
+		name   string
+		mounts string
+		setVal string
+		want   bool
+	}{
+		{"standby: no mount", table, "", false},
+		{"cutover: the edge's volume", table + "26 22 8:1 /qits-edge-private-wireguard/_data /import/edge-wireguard ro - ext4 /dev/sda1 rw\n", "", true},
+		{"a path with a space", table + "26 22 8:1 /v /import/edge\\040wireguard ro - ext4 /dev/sda1 rw\n", "", false},
+		{"the setting wins over a mount", table + "26 22 8:1 /v /import/edge-wireguard ro - ext4 /dev/sda1 rw\n", "false", false},
+		{"the setting wins over no mount", table, "true", true},
+	}
+	defer func(old func() ([]byte, error)) { mountInfo = old }(mountInfo)
+	for _, c := range cases {
+		mountInfo = func() ([]byte, error) { return []byte(c.mounts), nil }
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		if c.setVal != "" {
+			m["QITS_GATEWAY_HOLDS_TUNNEL"] = c.setVal
+		}
+		got, err := load(env(m))
+		if err != nil || got.HoldsTunnel != c.want {
+			t.Errorf("%s: holds %v (%s), want %v; %v", c.name, got.HoldsTunnel, got.HoldsTunnelBy, c.want, err)
+		}
+	}
+	mountInfo = func() ([]byte, error) { return nil, fmt.Errorf("no /proc") }
+	if got, err := load(env(base)); err != nil || got.HoldsTunnel {
+		t.Errorf("an unreadable mount table must mean standby: %v %v", got.HoldsTunnel, err)
+	}
+	base["QITS_GATEWAY_HOLDS_TUNNEL"] = "maybe"
+	if _, err := load(env(base)); err == nil || !strings.Contains(err.Error(), "QITS_GATEWAY_HOLDS_TUNNEL") {
+		t.Errorf("a bad setting must refuse: %v", err)
+	}
+}

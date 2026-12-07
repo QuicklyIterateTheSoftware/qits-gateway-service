@@ -25,6 +25,11 @@ type fakeNetworkAccess struct {
 	mu      sync.Mutex
 	edgeKey string // "" answers 404
 	puts    []Report
+	// deleteStatus is the answer to DELETE; 0 is 204 while a gateway row
+	// exists (after a PUT or with row set), else 404.
+	deleteStatus int
+	row          bool
+	deletes      int
 }
 
 func (f *fakeNetworkAccess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +50,19 @@ func (f *fakeNetworkAccess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.puts = append(f.puts, rep)
+		f.row = true
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodDelete && r.URL.Path == "/network-access/api/private-edges/qits-gateway":
+		f.deletes++
+		switch {
+		case f.deleteStatus != 0:
+			w.WriteHeader(f.deleteStatus)
+		case f.row:
+			f.row = false
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
 	default:
 		http.NotFound(w, r)
 	}
@@ -117,5 +134,54 @@ func TestDoesNotReportAnotherKeyThanTheEdges(t *testing.T) {
 	}
 	if _, ok := r.Reported(); ok {
 		t.Fatal("Reported says yes")
+	}
+}
+
+// A rollback: the state volume still says the key was reported, and
+// network-access still holds the gateway's row. The standby gateway must not
+// report again; it deletes its row once.
+func TestStandbyNeverReportsAndDeletesItsRow(t *testing.T) {
+	na := &fakeNetworkAccess{row: true}
+	r, k, _ := reporter(t, na, t.TempDir())
+	if err := k.MarkReported(); err != nil {
+		t.Fatal(err)
+	}
+	na.edgeKey = k.Public
+	r.Standby = true
+	for i := 0; i < 3; i++ {
+		if err := r.Once(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(na.puts) != 0 || na.row || na.deletes != 1 {
+		t.Fatalf("standby: %d reports, row %v, %d deletes; want 0, false, 1", len(na.puts), na.row, na.deletes)
+	}
+	if _, ok := r.Reported(); ok {
+		t.Fatal("Reported says yes")
+	}
+}
+
+// No row (404) and a network-access without the delete (405) are harmless;
+// any other answer is retried.
+func TestStandbyDeleteAnswers(t *testing.T) {
+	for _, c := range []struct {
+		status  int
+		wantErr bool
+	}{{http.StatusNotFound, false}, {http.StatusMethodNotAllowed, false}, {http.StatusForbidden, true}, {http.StatusBadGateway, true}} {
+		na := &fakeNetworkAccess{deleteStatus: c.status}
+		r, _, _ := reporter(t, na, t.TempDir())
+		r.Standby = true
+		err := r.Once(context.Background())
+		if (err != nil) != c.wantErr {
+			t.Errorf("%d: error %v, want error %v", c.status, err, c.wantErr)
+		}
+		_ = r.Once(context.Background())
+		want := 1
+		if c.wantErr {
+			want = 2
+		}
+		if na.deletes != want || len(na.puts) != 0 {
+			t.Errorf("%d: %d deletes, %d reports; want %d, 0", c.status, na.deletes, len(na.puts), want)
+		}
 	}
 }

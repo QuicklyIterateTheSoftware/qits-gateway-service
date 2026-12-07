@@ -29,7 +29,8 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
   peer. Every 10 s it reads the endpoints from the device and saves them when they changed.
 - **Reports itself.** `PUT /network-access/api/private-edges/{application}` with its key, public
   address (the apex A record, checked every 5 minutes), listen port, tunnel, MTU, domain and
-  `routedCidrs`. See "Standby and cutover" for when it does not.
+  `routedCidrs`. See "Standby and cutover" for when it does not, and for the standby gateway
+  deleting its own row.
 - **Logs flows.** One record per flow on logger `qits.gateway.flow`, and one every 5 minutes for a
   long flow (`"interim": true`):
   `{start, end, peerId, peerName, peerKind, peerTunnelIp, peerEndpoint, proto, dstIp, dstPort,
@@ -64,9 +65,20 @@ The standby deployment (`.config/qits/deployments.yml` today) declares no publis
 `takes_over_publishes_from` and no mount of the edge's volume. So it holds a generated key. It
 keeps the peers in step but no peer can reach it.
 
-It does not report a key it never reported while network-access names a private edge with another
-key: that report would make network-access render every config with a key no peer knows. It
-reports when network-access names no edge (a cold boot) or the same key.
+**Standby is decided by the mount.** The gateway holds the tunnel only when
+`/import/edge-wireguard` is a mount point (`/proc/self/mountinfo`): only the cutover spec mounts the
+edge's volume there, together with the publish of 47812/udp. The setting
+`QITS_GATEWAY_HOLDS_TUNNEL=true|false` overrides the check. The start log says which it is and why.
+
+A standby gateway never reports, whatever its state volume says. At start it clears the key's
+reported mark and deletes its own row once (`DELETE /network-access/api/private-edges/{application}`).
+So a rollback of the cutover (the gateway redeployed standby) needs no manual step: network-access
+renders configs against the private edge again. No row (404) and a network-access without that API
+(405) are harmless; any other answer is retried.
+
+A gateway that holds the tunnel does not report a key it never reported while network-access names a
+private edge with another key: that report would make network-access render every config with a key
+no peer knows. It reports when network-access names no edge (a cold boot) or the same key.
 
 The cutover (T3.6) adds to `deployments.yml`: `publish_mode: host`, `publishes: 47812:47812/udp`,
 `takes_over_publishes_from: qits-edge-private` and
@@ -103,6 +115,7 @@ the gateway does not start. The rest have defaults:
 | `QITS_GATEWAY_POLL_WAIT` | `25s` |
 | `QITS_NETWORK_ACCESS_URL` | `https://network-access.qits.<domain>` |
 | `QITS_TELEMETRY_ENDPOINT` | `https://observability.qits.<domain>/observability/api/otel`; empty turns the export off |
+| `QITS_GATEWAY_HOLDS_TUNNEL` | none: holds the tunnel when `QITS_GATEWAY_IMPORT_DIR` is a mount point |
 | `QITS_GATEWAY_LOG_LEVEL` | `info` (`debug` adds wireguard-go's log) |
 
 ## Building and tests

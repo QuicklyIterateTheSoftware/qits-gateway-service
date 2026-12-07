@@ -6,6 +6,13 @@
 // no private edge, or names one with the same public key. Otherwise peers'
 // configs would be rendered with a key that no peer can reach: that is the
 // standby gateway before its cutover, which holds a generated key.
+//
+// A standby gateway (Reporter.Standby: its deployment does not hold the
+// tunnel) never reports, whatever its state volume says. Instead it deletes
+// its own row once (DELETE /network-access/api/private-edges/{application}),
+// so after a rollback of the cutover network-access renders configs against
+// the private edge again. No row (404), or a network-access without the API
+// (405), is nothing to delete.
 package report
 
 import (
@@ -85,6 +92,31 @@ func (c *Client) Put(ctx context.Context, r Report) error {
 	return nil
 }
 
+// Delete deletes this application's row. It says whether there was one: 204
+// is true; 404 (no row) and 405 (a network-access without the API) are false
+// with no error.
+func (c *Client) Delete(ctx context.Context) (bool, error) {
+	u := strings.TrimSuffix(c.BaseURL, "/") + "/network-access/api/private-edges/" + url.PathEscape(c.Application)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.Auth.Do(c.http(), req)
+	if err != nil {
+		return false, fmt.Errorf("report: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	switch {
+	case resp.StatusCode/100 == 2:
+		return true, nil
+	case resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusMethodNotAllowed:
+		return false, nil
+	default:
+		return false, fmt.Errorf("report: network-access answered %d to the delete", resp.StatusCode)
+	}
+}
+
 // CurrentEdge reads the private edge network-access renders configs with:
 // its public key, or found false when there is none (404).
 func (c *Client) CurrentEdge(ctx context.Context) (publicKey string, found bool, err error) {
@@ -130,9 +162,13 @@ type Reporter struct {
 	Log    *slog.Logger
 	// Every is the lookup interval; zero is 5 minutes.
 	Every time.Duration
+	// Standby is a gateway that does not hold the tunnel: it never reports,
+	// and deletes its own row once instead.
+	Standby bool
 
 	reported atomic.Value // netip.Addr last reported
 	declined string
+	cleared  bool // standby: the own row is known to be gone
 }
 
 // Reported is the public address last reported, or false before the first report.
@@ -166,7 +202,24 @@ func (r *Reporter) address(ctx context.Context) (netip.Addr, error) {
 }
 
 // Once reports when it is due: the address changed or was never reported.
+// Standby, it deletes the own row until that is done, and never reports.
 func (r *Reporter) Once(ctx context.Context) error {
+	if r.Standby {
+		if r.cleared {
+			return nil
+		}
+		deleted, err := r.Client.Delete(ctx)
+		if err != nil {
+			return err
+		}
+		r.cleared = true
+		if deleted {
+			r.Log.Warn("standby: deleted this gateway's row in network-access; configs render against the private edge again")
+		} else {
+			r.Log.Info("standby: this gateway does not report itself, and network-access holds no row of it")
+		}
+		return nil
+	}
 	addr, err := r.address(ctx)
 	if err != nil {
 		return err

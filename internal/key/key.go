@@ -8,7 +8,10 @@
 //   - a generated key that was never reported to network-access gives way to
 //     the edge's key once the import volume holds one: that is the standby
 //     gateway, deployed without the edge's volume, at its cutover;
-//   - a key that was reported is the tunnel's identity and is never replaced.
+//   - a key that was reported is the tunnel's identity and is never replaced,
+//     as long as the gateway holds the tunnel. A standby gateway (a rollback
+//     of the cutover) clears the mark with Forget: the private edge holds the
+//     tunnel again, so the edge's key is the identity.
 package key
 
 import (
@@ -116,6 +119,17 @@ func (k *Key) MarkReported() error {
 	}
 	k.Reported = true
 	return k.save()
+}
+
+// Forget clears the reported mark: the gateway runs standby, so the private
+// edge holds the tunnel and its key is the identity again. It says whether
+// there was a mark to clear.
+func (k *Key) Forget() (bool, error) {
+	if !k.Reported {
+		return false, nil
+	}
+	k.Reported = false
+	return true, k.save()
 }
 
 func (k *Key) save() error {

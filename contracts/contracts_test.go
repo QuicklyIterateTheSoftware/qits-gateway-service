@@ -33,6 +33,7 @@ const (
 	// The provider states, as qits-network-access names them (ProviderStates.java).
 	anAnnouncedPrivateEdge = "an announced private edge"
 	aDevicePeer            = "a device peer behind an announced private edge"
+	aGatewayRow            = "a device peer behind a gateway that routes the overlay"
 
 	uuidRegex  = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 	isoInstant = `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$`
@@ -105,9 +106,32 @@ func networkAccessPact() contracts.ConsumerPact {
 				})
 			},
 		},
+		deleteRow(startup, aGatewayRow, 204, "(a rollback: the row is there)"),
+		deleteRow(startup, anAnnouncedPrivateEdge, 404, "(standby: no row)"),
 		peersRow(startup, "", ""),
 		peersRow(contracts.OnSchedule("peer long-poll"), "stale-revision", "(after a revision)"),
 	}}
+}
+
+// deleteRow is the standby gateway deleting its own row at start (a rollback
+// of the cutover); 404 is the usual standby answer.
+func deleteRow(trigger contracts.Trigger, state string, status int, variant string) contracts.Row {
+	return contracts.Row{
+		Trigger: trigger, State: state, OperationID: "deletePrivateEdge", Variant: variant,
+		Client: "internal/report.Client.Delete",
+		Exchange: func(i *consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
+			return i.WithRequest("DELETE", "/network-access/api/private-edges/qits-gateway", func(b *consumer.V4RequestBuilder) {
+				b.Header("Authorization", bearer)
+			}).WillRespondWith(status)
+		},
+		Call: func(ctx context.Context, base string) error {
+			deleted, err := (&report.Client{BaseURL: base, Application: "qits-gateway", Auth: plain{}}).Delete(ctx)
+			if err == nil && deleted != (status == 204) {
+				err = fmt.Errorf("deleted %v on %d", deleted, status)
+			}
+			return err
+		},
+	}
 }
 
 const gatewayKey = "AAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc="

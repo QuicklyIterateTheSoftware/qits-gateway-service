@@ -99,6 +99,12 @@ func run() error {
 			RoutedCidrs:   cidrs(cfg),
 		},
 		Domain: cfg.Domain, Override: cfg.PublicAddress, Log: log,
+		Standby: !cfg.HoldsTunnel,
+	}
+	if cfg.HoldsTunnel {
+		log.Info("this deployment holds the tunnel", "decidedBy", cfg.HoldsTunnelBy)
+	} else {
+		log.Info("standby: this deployment does not hold the tunnel and never reports itself", "decidedBy", cfg.HoldsTunnelBy)
 	}
 	go reporter.Run(ctx)
 	go g.Run(ctx)

@@ -194,7 +194,7 @@ func testConfig(state, imp string) config.Config {
 		Address: netip.MustParsePrefix("100.96.0.1/24"), MTU: 1380,
 		RoutedCIDRs: []netip.Prefix{netip.MustParsePrefix("10.231.0.0/20")},
 		DNSAlias:    dnsAlias, EdgeAlias: edgeAlias, DNSPort: 5300,
-		PollWait: 25 * time.Second,
+		PollWait: 25 * time.Second, HoldsTunnel: true,
 	}
 }
 
@@ -527,4 +527,43 @@ func TestRestartRestoresPeers(t *testing.T) {
 		states, err := g2.Device.Peers()
 		return err == nil && len(states) == 1 && states[0].Keepalive == 0
 	})
+}
+
+// After a cutover the state volume says the key was reported. A rollback
+// redeploys the gateway standby: the start clears that mark, so the reporter's
+// "never replace, always report" rule for a reported key no longer applies.
+func TestStandbyClearsTheReportedMark(t *testing.T) {
+	state, edge := t.TempDir(), t.TempDir()
+	edgeKey := make([]byte, 32)
+	edgeKey[0], edgeKey[31] = 8, 64
+	if err := key.WriteFile(edge+"/private.key", []byte(base64.StdEncoding.EncodeToString(edgeKey)+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	cut, err := key.Load(state, edge) // the cutover start
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cut.MarkReported(); err != nil {
+		t.Fatal(err)
+	}
+	w := newWorld(t)
+
+	holding := testConfig(state, t.TempDir())
+	g, _ := startGateway(t, holding, w, &blockedPoller{}, nil)
+	g.Close()
+	if !g.Key.Reported {
+		t.Fatal("a gateway that holds the tunnel lost its reported mark")
+	}
+
+	standby := testConfig(state, t.TempDir()) // no import mount
+	standby.HoldsTunnel = false
+	g, _ = startGateway(t, standby, w, &blockedPoller{}, nil)
+	g.Close()
+	if g.Key.Reported || g.Key.Public != cut.Public {
+		t.Fatalf("standby: reported %v, key %s (want the edge's %s, unmarked)", g.Key.Reported, g.Key.Public, cut.Public)
+	}
+	again, err := key.Load(state, t.TempDir())
+	if err != nil || again.Reported {
+		t.Fatalf("the cleared mark was not saved: %v %v", again.Reported, err)
+	}
 }

@@ -68,6 +68,15 @@ func Start(o Options) (*Gateway, error) {
 	case "generated":
 		o.Log.Warn("generated a new WireGuard key: the import volume holds no key", "publicKey", k.Public)
 	}
+	if !c.HoldsTunnel {
+		cleared, err := k.Forget()
+		if err != nil {
+			return nil, err
+		}
+		if cleared {
+			o.Log.Warn("standby: cleared the reported mark of the key; the private edge holds the tunnel", "publicKey", k.Public)
+		}
+	}
 	t, err := netstack.New(c.TunnelAddress(), c.MTU)
 	if err != nil {
 		return nil, err

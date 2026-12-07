@@ -8,6 +8,104 @@
         "references": {
           "qits-call": {
             "app": "qits-network-access-service",
+            "operationId": "deletePrivateEdge"
+          },
+          "qits-trigger": {
+            "app": "qits-gateway-service",
+            "event": "StartupEvent",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "StartupEvent: deletePrivateEdge (a rollback: the row is there)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a device peer behind a gateway that routes the overlay"
+        }
+      ],
+      "request": {
+        "headers": {
+          "Authorization": [
+            "Bearer pact"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^Bearer .+$"
+                }
+              ]
+            }
+          }
+        },
+        "method": "DELETE",
+        "path": "/network-access/api/private-edges/qits-gateway"
+      },
+      "response": {
+        "status": 204
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-network-access-service",
+            "operationId": "deletePrivateEdge"
+          },
+          "qits-trigger": {
+            "app": "qits-gateway-service",
+            "event": "StartupEvent",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "StartupEvent: deletePrivateEdge (standby: no row)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "an announced private edge"
+        }
+      ],
+      "request": {
+        "headers": {
+          "Authorization": [
+            "Bearer pact"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^Bearer .+$"
+                }
+              ]
+            }
+          }
+        },
+        "method": "DELETE",
+        "path": "/network-access/api/private-edges/qits-gateway"
+      },
+      "response": {
+        "status": 404
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-network-access-service",
             "operationId": "getEdgePeers"
           },
           "qits-trigger": {
