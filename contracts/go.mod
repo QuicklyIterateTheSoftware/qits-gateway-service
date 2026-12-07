@@ -8,7 +8,7 @@ require (
 	google.golang.org/protobuf v1.36.12
 	qits.wohlben.eu/qits-gateway-service v0.0.0
 	qits.wohlben.eu/qits-idp-golden-masters v0.20261205.183906
-	qits.wohlben.eu/qits-integrations-golib v0.20261207.195516
+	qits.wohlben.eu/qits-integrations-golib v0.20261207.214426
 )
 
 require (
