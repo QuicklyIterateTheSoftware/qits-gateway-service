@@ -1,15 +1,14 @@
 # How qits-deployments deploys this repository. It reads this file from the git host at the built
 # sha, so the answer travels with the commit.
 #
-# HOLDS THE TUNNEL (qits-3259 T3.6). The gateway publishes 47812/udp on the host and takes that port
-# over from qits-edge-private. It imports the edge's WireGuard key and saved peer endpoints from the
-# edge's volume, mounted read-only at /import/edge-wireguard, so peer configs stay valid. With that
-# mount it reports itself to network-access, which then renders the routed network 10.231.0.0/20.
-#
-# ROLLBACK: deploy the last standby version of this file (no publish, no takes_over_publishes_from,
-# no mount at /import/edge-wireguard). The gateway then runs standby, deletes its network-access
-# row, and the deployer gives the port back to qits-edge-private and redeploys it (README.md,
-# "Standby and cutover").
+# STANDBY (qits-3259 T3.1). The gateway runs on qits-private and holds no tunnel yet: it declares no
+# publish, no `takes_over_publishes_from` and no mount of the private edge's WireGuard volume. It
+# generates a key of its own, keeps network-access' peers in step, and never reports itself: without
+# the mount at /import/edge-wireguard it runs standby, and deletes its own network-access row at
+# start, so redeploying this file is also the rollback of the cutover (README.md, "Standby and
+# cutover"). The cutover (T3.6) adds the publish of 47812/udp,
+# `takes_over_publishes_from: qits-edge-private` and the read-only mount
+# `shared:qits-edge-private-wireguard:/import/edge-wireguard:ro`.
 application: qits-gateway
 
 exposure: private
@@ -23,12 +22,7 @@ stop_grace_period: 5s
 
 # private.key, key.json and peers.json (the peers with their last endpoints). A private volume is
 # named `<application>-<name>`: `qits-gateway-state`.
-volumes: private:state:/state, shared:qits-edge-private-wireguard:/import/edge-wireguard:ro
-
-# THE TUNNEL PORT, in host mode: WireGuard needs the peer's real source address.
-publish_mode: host
-publishes: 47812:47812/udp
-takes_over_publishes_from: qits-edge-private
+volumes: private:state:/state
 
 # One Go process; WireGuard and the TCP/IP stack run in it.
 memory: 128m
