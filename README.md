@@ -36,7 +36,8 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
   dstAlias?, bytesIn, bytesOut, result, durationMs}`. `bytesIn` is what the peer sent, `bytesOut`
   what it received. `result` is `ok`, `refused`, `timeout`, `reset` or `unreachable`. Handshakes,
   endpoint changes and peer changes are on `qits.gateway.peer`. Logs go to stdout as JSON lines and,
-  as OTLP/HTTP JSON, to qits-observability with the gateway's bearer.
+  as OTLP/HTTP protobuf (the only form qits-observability takes), to qits-observability with the
+  gateway's bearer, under `OTEL_SERVICE_NAME` and the deployer's `OTEL_RESOURCE_ATTRIBUTES`.
 - **Health.** `/gateway/q/health/live`, `/ready` and `/gateway/q/health` on port 8080. Ready means:
   the device runs (so UDP is bound) and a peer set is applied. The saved snapshot counts, and on a
   cold boot no snapshot is the empty set, so the gateway is ready without network-access. The

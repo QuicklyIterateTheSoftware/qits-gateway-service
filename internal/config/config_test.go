@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -43,5 +44,22 @@ func TestRefusesARoutedCIDROverlappingTheTunnel(t *testing.T) {
 	}))
 	if err == nil || !strings.Contains(err.Error(), "overlaps") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// The deployer's OpenTelemetry identity reaches the log export.
+func TestOpenTelemetryIdentity(t *testing.T) {
+	c, err := load(env(map[string]string{
+		"QITS_DOMAIN": "example.test", "QITS_ENVIRONMENT": "dev",
+		"QITS_RESOURCE_IDP_CLIENT_ID": "id", "QITS_RESOURCE_IDP_CLIENT_SECRET": "secret",
+		"OTEL_SERVICE_NAME":        "qits-gateway",
+		"OTEL_RESOURCE_ATTRIBUTES": "service.version=abc,deployment.environment.name=dev,service.name=x,service.instance.id=dev-qits-gateway%2E1",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{{"service.version", "abc"}, {"deployment.environment.name", "dev"}, {"service.instance.id", "dev-qits-gateway.1"}}
+	if c.ServiceName != "qits-gateway" || fmt.Sprint(c.ResourceAttributes) != fmt.Sprint(want) {
+		t.Fatalf("got %q %v", c.ServiceName, c.ResourceAttributes)
 	}
 }

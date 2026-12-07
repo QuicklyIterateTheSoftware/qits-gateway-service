@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -62,6 +63,12 @@ type Config struct {
 
 	// TelemetryEndpoint is the OTLP/HTTP base; empty turns the export off.
 	TelemetryEndpoint string
+	// ServiceName is OTEL_SERVICE_NAME, else Application: the logs' service.name.
+	ServiceName string
+	// ResourceAttributes are OTEL_RESOURCE_ATTRIBUTES (k=v,k=v) in their order:
+	// the deployer writes service.version, deployment.environment.name and
+	// service.instance.id there for every service.
+	ResourceAttributes [][2]string
 
 	// PollWait is how long one peer long-poll waits for a change.
 	PollWait time.Duration
@@ -155,6 +162,18 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		c.TelemetryEndpoint = strings.TrimSuffix(strings.TrimSpace(v), "/")
 	} else {
 		c.TelemetryEndpoint = "https://observability.qits." + c.Domain + "/observability/api/otel"
+	}
+	c.ServiceName = get("OTEL_SERVICE_NAME", c.Application)
+	for _, part := range strings.Split(get("OTEL_RESOURCE_ATTRIBUTES", ""), ",") {
+		k, v, ok := strings.Cut(part, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !ok || k == "" || k == "service.name" {
+			continue
+		}
+		if u, err := url.PathUnescape(v); err == nil {
+			v = u
+		}
+		c.ResourceAttributes = append(c.ResourceAttributes, [2]string{k, v})
 	}
 	wait := get("QITS_GATEWAY_POLL_WAIT", "25s")
 	if d, err := time.ParseDuration(wait); err != nil || d < time.Second || d > 5*time.Minute {

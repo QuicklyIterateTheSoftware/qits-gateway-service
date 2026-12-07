@@ -1,5 +1,5 @@
 // Package logx writes the gateway's logs: JSON lines on stdout and, when an
-// endpoint is set, OTLP/HTTP JSON logs to qits-observability with the
+// endpoint is set, OTLP/HTTP protobuf logs to qits-observability with the
 // gateway's bearer. Each logger has a name (qits.gateway.flow,
 // qits.gateway.peer, qits.gateway), which is the OTLP scope.
 package logx
@@ -7,12 +7,10 @@ package logx
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -86,6 +84,8 @@ type Exporter struct {
 	Auth     Doer
 	// Service is service.name.
 	Service string
+	// Resource are further resource attributes, key and value.
+	Resource [][2]string
 	// HTTP is the client; nil is one with a 10 s timeout.
 	HTTP *http.Client
 	// OnError is told about a failed post; nil drops it. It must not log
@@ -162,29 +162,6 @@ func (e *Exporter) Run(ctx context.Context) {
 	}
 }
 
-type kv struct {
-	Key   string         `json:"key"`
-	Value map[string]any `json:"value"`
-}
-
-func value(v slog.Value) map[string]any {
-	v = v.Resolve()
-	switch v.Kind() {
-	case slog.KindInt64:
-		return map[string]any{"intValue": strconv.FormatInt(v.Int64(), 10)}
-	case slog.KindUint64:
-		return map[string]any{"intValue": strconv.FormatUint(v.Uint64(), 10)}
-	case slog.KindBool:
-		return map[string]any{"boolValue": v.Bool()}
-	case slog.KindFloat64:
-		return map[string]any{"doubleValue": v.Float64()}
-	case slog.KindTime:
-		return map[string]any{"stringValue": v.Time().UTC().Format(time.RFC3339Nano)}
-	default:
-		return map[string]any{"stringValue": v.String()}
-	}
-}
-
 func severity(l slog.Level) (int, string) {
 	switch {
 	case l >= slog.LevelError:
@@ -198,47 +175,12 @@ func severity(l slog.Level) (int, string) {
 	}
 }
 
-// Body is the OTLP JSON of a batch; exported for the test.
-func (e *Exporter) Body(batch []record) ([]byte, error) {
-	scopes := map[string][]map[string]any{}
-	var order []string
-	for _, r := range batch {
-		n, text := severity(r.level)
-		attrs := make([]kv, 0, len(r.attrs))
-		for _, a := range r.attrs {
-			attrs = append(attrs, kv{Key: a.Key, Value: value(a.Value)})
-		}
-		if _, ok := scopes[r.scope]; !ok {
-			order = append(order, r.scope)
-		}
-		scopes[r.scope] = append(scopes[r.scope], map[string]any{
-			"timeUnixNano":   strconv.FormatInt(r.time.UnixNano(), 10),
-			"severityNumber": n,
-			"severityText":   text,
-			"body":           map[string]any{"stringValue": r.message},
-			"attributes":     attrs,
-		})
-	}
-	var scopeLogs []map[string]any
-	for _, s := range order {
-		scopeLogs = append(scopeLogs, map[string]any{"scope": map[string]any{"name": s}, "logRecords": scopes[s]})
-	}
-	return json.Marshal(map[string]any{"resourceLogs": []any{map[string]any{
-		"resource":  map[string]any{"attributes": []kv{{Key: "service.name", Value: map[string]any{"stringValue": e.Service}}}},
-		"scopeLogs": scopeLogs,
-	}}})
-}
-
 func (e *Exporter) send(ctx context.Context, batch []record) error {
-	body, err := e.Body(batch)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(e.Endpoint, "/")+"/v1/logs", bytes.NewReader(e.Body(batch)))
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(e.Endpoint, "/")+"/v1/logs", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", "application/x-protobuf")
 	client := e.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}

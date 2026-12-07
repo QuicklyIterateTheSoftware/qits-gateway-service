@@ -53,7 +53,7 @@ func run() error {
 	var exporter *logx.Exporter
 	if cfg.TelemetryEndpoint != "" {
 		exporter = &logx.Exporter{
-			Endpoint: cfg.TelemetryEndpoint, Auth: tokens, Service: cfg.Application,
+			Endpoint: cfg.TelemetryEndpoint, Auth: tokens, Service: cfg.ServiceName, Resource: cfg.ResourceAttributes,
 			OnError: func(err error) { fmt.Fprintln(os.Stderr, "qits-gateway-service: log export failed:", err) },
 		}
 	}
