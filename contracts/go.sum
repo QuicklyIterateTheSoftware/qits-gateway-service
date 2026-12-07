@@ -71,5 +71,5 @@ gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c h1:m/r7OM+Y2Ty1sgBQ7Qb27VgI
 gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c/go.mod h1:3r5CMtNQMKIvBlrmM9xWUNamjKBYPOWyXOjmg5Kts3g=
 qits.wohlben.eu/qits-idp-golden-masters v0.20261205.183906 h1:Wy2fjrcVPH4sHClQ7ryr4RO+IoL3hyOtxbHGkf9xtXc=
 qits.wohlben.eu/qits-idp-golden-masters v0.20261205.183906/go.mod h1:qcA0QBc/06Jogi7nphbvbiFzSCgJVPaRVzpjBmrzKB8=
-qits.wohlben.eu/qits-integrations-golib v0.20261207.155944 h1:aiFK6oFbF4Xc3tx54TezIbXPhCbh9X4j4CZlFwWtjbM=
-qits.wohlben.eu/qits-integrations-golib v0.20261207.155944/go.mod h1:CiStfu4z1L5qd0bX8GjnmAMLw02/eXVjGk9Mw6HN9X4=
+qits.wohlben.eu/qits-integrations-golib v0.20261207.182955 h1:yaGiqyTMYlY6PhhkyBKoNHdyc1eFQkkroeSq2f6yrjY=
+qits.wohlben.eu/qits-integrations-golib v0.20261207.182955/go.mod h1:CiStfu4z1L5qd0bX8GjnmAMLw02/eXVjGk9Mw6HN9X4=
