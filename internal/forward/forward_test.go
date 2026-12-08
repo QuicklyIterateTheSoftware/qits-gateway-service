@@ -3,8 +3,12 @@ package forward
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestRules(t *testing.T) {
@@ -46,4 +50,119 @@ func TestRules(t *testing.T) {
 	up["dev-qits-edge-private"] = false
 	check("udp", "100.96.0.1:53", "", errUnresolved)
 	check("tcp", "100.96.0.1:443", "", errUnresolved)
+}
+
+// A peer side that fails (a keepalive timeout, say) must end the flow, even
+// when the service stays silent and never closes. Before qits-3554 the relay
+// only half-closed the service and waited on it for ever, with the flow's
+// buffers and goroutines held.
+func TestRelayEndsWhenOneSideFails(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	held := make(chan net.Conn, 1)
+	go func() {
+		c, err := l.Accept()
+		if err == nil {
+			held <- c // silent: never reads, writes or closes
+		}
+	}()
+	upstream, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		select {
+		case c := <-held:
+			c.Close()
+		default:
+		}
+	}()
+	peer, other := net.Pipe()
+	defer other.Close()
+	_ = peer.SetReadDeadline(time.Now()) // the peer side fails at once
+	done := make(chan string, 1)
+	nop := func(int64) {}
+	go func() { done <- relayTCP(peer, upstream, nop, nop) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the relay still holds the flow after its peer side failed")
+	}
+}
+
+// The flow limit: at the limit the longest idle flow is closed to make room;
+// with no idle flow the new one is refused. Slots are released at the end.
+func TestLimitsShedOldestIdle(t *testing.T) {
+	f := &Forwarder{Limits: Limits{MaxTCP: 2, ShedIdle: 50 * time.Millisecond}}
+	aborted := map[string]bool{}
+	take := func(name string) *slot {
+		s := f.admit("tcp")
+		if s != nil {
+			s.attach(func() { aborted[name] = true }, func() (int64, bool) { return 100, true })
+		}
+		return s
+	}
+	a, b := take("a"), take("b")
+	if a == nil || b == nil {
+		t.Fatal("refused below the limit")
+	}
+	if take("c") != nil {
+		t.Fatal("admitted past the limit with no idle flow")
+	}
+	if st := f.Stats(); st.TCP != 2 || st.Buffered != 200 || st.Stalled != 2 || st.Refused != 1 {
+		t.Fatalf("stats: %+v", st)
+	}
+	time.Sleep(60 * time.Millisecond)
+	b.touch() // b is active again; a is idle
+	d := take("d")
+	if d == nil || !aborted["a"] || aborted["b"] || a.result(flowlogOK) != "shed" {
+		t.Fatalf("want a shed for d: admitted %v, aborted %v", d != nil, aborted)
+	}
+	if st := f.Stats(); st.TCP != 2 || st.Shed != 1 {
+		t.Fatalf("stats after the shed: %+v", st)
+	}
+	f.release(a) // the relay of a ends; its slot is already free
+	f.release(b)
+	f.release(d)
+	if st := f.Stats(); st.TCP != 0 || st.UDP != 0 {
+		t.Fatalf("slots not released: %+v", st)
+	}
+	// Under memory pressure every new flow is refused.
+	f.Pressure = func() bool { return true }
+	if f.admit("udp") != nil {
+		t.Fatal("admitted under memory pressure")
+	}
+}
+
+const flowlogOK = "ok"
+
+// Under memory pressure Run closes idle flows, the longest idle first.
+func TestRunShedsUnderPressure(t *testing.T) {
+	f := &Forwarder{Limits: Limits{ShedIdle: time.Millisecond}}
+	var closed []int
+	var mu sync.Mutex
+	for i := range 3 {
+		s := f.admit("udp")
+		s.last.Store(time.Now().Add(time.Duration(i-10) * time.Second).UnixNano())
+		s.attach(func() { mu.Lock(); closed = append(closed, i); mu.Unlock() }, func() (int64, bool) { return 0, false })
+	}
+	var pressure atomic.Bool
+	pressure.Store(true)
+	f.Pressure = pressure.Load
+	done := make(chan struct{})
+	go f.Run(done)
+	deadline := time.Now().Add(3 * time.Second)
+	for f.Stats().UDP == 3 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	pressure.Store(false)
+	close(done)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(closed) == 0 || closed[0] != 0 {
+		t.Fatalf("closed %v under pressure; want the longest idle (0) first", closed)
+	}
 }

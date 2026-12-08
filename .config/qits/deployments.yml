@@ -33,7 +33,9 @@ takes_over_publishes_from: qits-edge-private
 # One Go process; WireGuard and the TCP/IP stack run in it. wireguard-go and
 # the gVisor netstack end every peer flow in this process: steady load is
 # ~145 MiB, and 125 MiB within 15 s of the home nodes reconnecting. 128m was
-# OOM-killed 32 times on 2026-12-07/08 (qits-3554).
+# OOM-killed 32 times on 2026-12-07/08 (qits-3554). The gateway reads this
+# limit and keeps its heap below it: it sheds flows rather than grow past it
+# (README.md, "Memory").
 memory: 512m
 
 # Its own idp client: the bearer for network-access and for the log export.

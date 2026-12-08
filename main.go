@@ -25,6 +25,7 @@ import (
 	"qits.wohlben.eu/qits-gateway-service/internal/config"
 	"qits.wohlben.eu/qits-gateway-service/internal/idp"
 	"qits.wohlben.eu/qits-gateway-service/internal/logx"
+	"qits.wohlben.eu/qits-gateway-service/internal/memlimit"
 	"qits.wohlben.eu/qits-gateway-service/internal/peers"
 	"qits.wohlben.eu/qits-gateway-service/internal/report"
 )
@@ -60,6 +61,10 @@ func run() error {
 	logs := logx.New(os.Stdout, level, exporter)
 	log := logs.Logger("qits.gateway")
 	slog.SetDefault(log)
+
+	// The soft memory limit, from the container's limit (qits-3554).
+	hard, soft := memlimit.Apply("/sys/fs/cgroup")
+	log.Info("memory limit", "containerBytes", hard, "softLimitBytes", soft)
 
 	exportCtx, stopExport := context.WithCancel(context.Background())
 	exported := make(chan struct{})

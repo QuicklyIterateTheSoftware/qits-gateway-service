@@ -30,6 +30,16 @@ import (
 
 const nic tcpip.NICID = 1
 
+// TCP buffer sizes per flow (qits-3554). gVisor's defaults are 1 MiB, and the
+// receive buffer grows to 4 MiB. A peer that reads slower than a service
+// sends fills the send buffer, so these sizes bound what one flow holds.
+// 512 KiB still carries about 140 Mbit/s at 30 ms round trip.
+const (
+	SendBuffer    = 512 << 10
+	ReceiveBuffer = 256 << 10
+	MaxBuffer     = 512 << 10
+)
+
 // TUN is the stack seen as WireGuard's tun.Device.
 type TUN struct {
 	Stack  *stack.Stack
@@ -55,6 +65,14 @@ func New(self netip.Addr, mtu int) (*TUN, error) {
 	sack := tcpip.TCPSACKEnabled(true)
 	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
 		return nil, fmt.Errorf("netstack: TCP SACK: %v", err)
+	}
+	snd := tcpip.TCPSendBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: SendBuffer, Max: MaxBuffer}
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &snd); err != nil {
+		return nil, fmt.Errorf("netstack: TCP send buffer: %v", err)
+	}
+	rcv := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: ReceiveBuffer, Max: MaxBuffer}
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &rcv); err != nil {
+		return nil, fmt.Errorf("netstack: TCP receive buffer: %v", err)
 	}
 	ep := channel.New(1024, uint32(mtu), "")
 	if err := s.CreateNIC(nic, ep); err != nil {
@@ -82,7 +100,7 @@ func New(self netip.Addr, mtu int) (*TUN, error) {
 // Forward installs the TCP and UDP forwarders: every TCP SYN and every UDP
 // datagram that no endpoint of this stack holds goes to them.
 func (t *TUN) Forward(onTCP func(*tcp.ForwarderRequest), onUDP func(*udp.ForwarderRequest)) {
-	t.Stack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(t.Stack, 0, 1024, onTCP).HandlePacket)
+	t.Stack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(t.Stack, ReceiveBuffer, 1024, onTCP).HandlePacket)
 	t.Stack.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(t.Stack, onUDP).HandlePacket)
 }
 
