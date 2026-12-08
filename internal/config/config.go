@@ -50,10 +50,9 @@ type Config struct {
 	// RoutedCIDRs are the networks peers reach through the gateway.
 	RoutedCIDRs []netip.Prefix
 
-	// DNSAlias and EdgeAlias are the wire aliases behind 100.96.0.1.
-	DNSAlias  string
-	EdgeAlias string
-	// DNSPort is the tunnel-view DNS port on both aliases.
+	// DNSAlias is the wire alias behind 100.96.0.1:53.
+	DNSAlias string
+	// DNSPort is qits-dns' tunnel-view port.
 	DNSPort int
 
 	// PublicAddress, when valid, replaces the apex lookup.
@@ -149,7 +148,6 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		return c.Environment + "-" + suffix
 	}
 	c.DNSAlias = alias("QITS_GATEWAY_DNS_ALIAS", "qits-dns")
-	c.EdgeAlias = alias("QITS_GATEWAY_EDGE_ALIAS", "qits-edge-private")
 
 	if v := get("QITS_GATEWAY_PUBLIC_ADDRESS", ""); v != "" {
 		a, err := netip.ParseAddr(v)

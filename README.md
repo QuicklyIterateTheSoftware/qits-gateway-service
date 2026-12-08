@@ -15,11 +15,15 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
 
   | Destination | Goes to |
   |---|---|
-  | `100.96.0.1:53` UDP and TCP | `<env>-qits-dns:5300` while that alias resolves, else `<env>-qits-edge-private:5300` |
-  | `100.96.0.1:80`, `:443` TCP | `<env>-qits-edge-private` on the same port while that alias resolves, else RST |
-  | any other port of `100.96.0.1` | refused |
+  | `100.96.0.1:53` UDP and TCP | `<env>-qits-dns:5300` while that alias resolves, else RST (TCP) or no answer (UDP) |
+  | any other port of `100.96.0.1`, 80 and 443 too | refused |
   | an address in a routed CIDR (`10.231.0.0/20`) | that address, as addressed |
   | anything else | refused: the gateway is no way out of the platform |
+
+  Nothing goes to the private edge (qits-3261): a name answers its service's own address, so
+  `100.96.0.1` serves DNS only. Before qits-dns runs (a cold boot), peers get no DNS through the
+  tunnel; the gateway starts and is ready regardless, and follows the alias within 5 s once it
+  resolves.
 
   Services see the gateway's own address. The flow log says which peer opened a flow.
 - **Keeps the peers.** At boot it sets the peers saved in `/state/peers.json`, with their last
@@ -107,7 +111,7 @@ the gateway does not start. The rest have defaults:
 | `QITS_GATEWAY_ADDRESS` | `100.96.0.1/24` |
 | `QITS_GATEWAY_MTU` | `1380` |
 | `QITS_GATEWAY_ROUTED_CIDRS` | `10.231.0.0/20` (comma separated) |
-| `QITS_GATEWAY_DNS_ALIAS`, `QITS_GATEWAY_EDGE_ALIAS` | `<env>-qits-dns`, `<env>-qits-edge-private` |
+| `QITS_GATEWAY_DNS_ALIAS` | `<env>-qits-dns` |
 | `QITS_GATEWAY_DNS_PORT` | `5300` |
 | `QITS_GATEWAY_PUBLIC_ADDRESS` | none: the apex A record of `QITS_DOMAIN` |
 | `QITS_GATEWAY_STATE_DIR`, `QITS_GATEWAY_IMPORT_DIR` | `/state`, `/import/edge-wireguard` |
@@ -124,8 +128,8 @@ the gateway does not start. The rest have defaults:
     cd contracts && go vet ./... && go test ./...
 
 `internal/app` proves the data plane in one process: a second wireguard-go on its own netstack is a
-peer, and reaches a TCP and a UDP test service by their 10.231 addresses and the fixed ports of
-`100.96.0.1` through the gateway. It also restarts the gateway with network-access down and checks
+peer, and reaches a TCP and a UDP test service by their 10.231 addresses and qits-dns at `100.96.0.1:53`
+through the gateway, and is refused on its other ports. It also restarts the gateway with network-access down and checks
 that the saved peer is set and the gateway starts the handshake.
 
 The contract tests link libpact_ffi 0.5.12 (the ci-slot image has it in `/usr/local/lib`;

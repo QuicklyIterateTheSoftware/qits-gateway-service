@@ -19,7 +19,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Domain != "example.test" || c.ListenPort != 47812 || c.MTU != 1380 || c.Address.String() != "100.96.0.1/24" ||
-		c.RoutedCIDRs[0].String() != "10.231.0.0/20" || c.DNSAlias != "dev-qits-dns" || c.EdgeAlias != "dev-qits-edge-private" ||
+		c.RoutedCIDRs[0].String() != "10.231.0.0/20" || c.DNSAlias != "dev-qits-dns" ||
 		c.DNSPort != 5300 || c.IdpURL != "https://idp.qits.example.test/idp" ||
 		c.NetworkAccessURL != "https://network-access.qits.example.test" ||
 		c.TelemetryEndpoint != "https://observability.qits.example.test/observability/api/otel" ||

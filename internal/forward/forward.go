@@ -5,10 +5,9 @@
 // The rules (qits-3259, reconcile.md):
 //
 //   - 100.96.0.1:53, UDP and TCP, goes to <env>-qits-dns:5300 while that alias
-//     resolves, else to <env>-qits-edge-private:5300;
-//   - 100.96.0.1:80 and :443, TCP, go to <env>-qits-edge-private on the same
-//     port while that alias resolves, else the peer gets a RST;
-//   - any other port of 100.96.0.1 is refused;
+//     resolves; else a TCP peer gets a RST and a UDP query no answer;
+//   - any other port of 100.96.0.1 is refused, 80 and 443 too: a name answers
+//     its service's own address, not the gateway's (qits-3261);
 //   - an address in a routed CIDR (10.231.0.0/20) is dialled as addressed;
 //   - every other address is refused: the gateway is not a way out of the
 //     platform.
@@ -44,9 +43,9 @@ type Rules struct {
 	Self netip.Addr
 	// Routed are the networks dialled as addressed.
 	Routed []netip.Prefix
-	// DNSAlias is qits-dns' alias, EdgeAlias the private edge's.
-	DNSAlias, EdgeAlias string
-	// DNSPort is the tunnel-view DNS port on both aliases.
+	// DNSAlias is qits-dns' alias.
+	DNSAlias string
+	// DNSPort is qits-dns' tunnel-view port.
 	DNSPort int
 }
 
@@ -80,7 +79,7 @@ type Forwarder struct {
 	// Log is for failures of the forwarder itself.
 	Log *slog.Logger
 	// AliasTTL is how long a lookup of an alias is reused; zero is 5 s. It is
-	// short, so a new qits-dns or a removed edge is followed within seconds.
+	// short, so a new or moved qits-dns is followed within seconds.
 	AliasTTL time.Duration
 
 	cache sync.Map // alias → cached
@@ -98,10 +97,7 @@ type cached struct {
 // gateway opens a session for it.
 func (r Rules) Static(proto string, dst netip.AddrPort) error {
 	if dst.Addr() == r.Self {
-		switch {
-		case dst.Port() == 53:
-			return nil
-		case proto == "tcp" && (dst.Port() == 80 || dst.Port() == 443):
+		if dst.Port() == 53 {
 			return nil
 		}
 		return errRefused
@@ -123,18 +119,11 @@ func (f *Forwarder) Resolve(ctx context.Context, proto string, dst netip.AddrPor
 	if dst.Addr() != r.Self {
 		return Target{Addr: dst}, nil
 	}
-	if dst.Port() == 53 {
-		for _, alias := range []string{r.DNSAlias, r.EdgeAlias} {
-			if a, ok := f.resolve(ctx, alias); ok {
-				return Target{Addr: netip.AddrPortFrom(a, uint16(r.DNSPort)), Alias: alias}, nil
-			}
-		}
-		return Target{Alias: r.EdgeAlias}, errUnresolved
+	// Port 53: Static refuses every other port of Self.
+	if a, ok := f.resolve(ctx, r.DNSAlias); ok {
+		return Target{Addr: netip.AddrPortFrom(a, uint16(r.DNSPort)), Alias: r.DNSAlias}, nil
 	}
-	if a, ok := f.resolve(ctx, r.EdgeAlias); ok {
-		return Target{Addr: netip.AddrPortFrom(a, dst.Port()), Alias: r.EdgeAlias}, nil
-	}
-	return Target{Alias: r.EdgeAlias}, errUnresolved
+	return Target{Alias: r.DNSAlias}, errUnresolved
 }
 
 func (f *Forwarder) resolve(ctx context.Context, alias string) (netip.Addr, bool) {

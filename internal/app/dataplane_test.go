@@ -193,7 +193,7 @@ func testConfig(state, imp string) config.Config {
 		StateDir: state, ImportDir: imp, ListenPort: 0,
 		Address: netip.MustParsePrefix("100.96.0.1/24"), MTU: 1380,
 		RoutedCIDRs: []netip.Prefix{netip.MustParsePrefix("10.231.0.0/20")},
-		DNSAlias:    dnsAlias, EdgeAlias: edgeAlias, DNSPort: 5300,
+		DNSAlias:    dnsAlias, DNSPort: 5300,
 		PollWait: 25 * time.Second, HoldsTunnel: true,
 	}
 }
@@ -384,30 +384,29 @@ func TestDataPlane(t *testing.T) {
 		t.Fatalf("the DNS flow names alias %q, want %q", r.DstAlias, dnsAlias)
 	}
 
-	// ...else to the private edge's tunnel view.
+	// No qits-dns (a cold boot): no answer, even while the private edge's
+	// alias resolves; TCP gets a RST.
 	w.dnsUp.Store(false)
-	got, err = peer.udp(t, "100.96.0.1:53", "query2")
-	expect("UDP 100.96.0.1:53 without qits-dns", got, err, "edge-dns:query2")
-	got, err = peer.tcp(t, "100.96.0.1:53", "query2")
-	expect("TCP 100.96.0.1:53 without qits-dns", got, err, "edge-dns:query2")
+	if _, err := peer.udp(t, "100.96.0.1:53", "q"); err == nil {
+		t.Fatal("100.96.0.1:53 answered without qits-dns")
+	}
+	if _, err := peer.tcp(t, "100.96.0.1:53", "q"); !isRefused(err) {
+		t.Fatalf("TCP 100.96.0.1:53 without qits-dns: %v, want a refused connection", err)
+	}
+	rec.waitFor(t, "the unanswered DNS flow", func(r flowlog.Record) bool {
+		return r.DstPort == 53 && r.Proto == "tcp" && r.Result == flowlog.Unreachable && r.DstAlias == dnsAlias
+	})
 
-	// 80 and 443 go to the private edge.
-	got, err = peer.tcp(t, "100.96.0.1:80", "GET")
-	expect("100.96.0.1:80", got, err, "edge-http:GET")
-	got, err = peer.tcp(t, "100.96.0.1:443", "hello")
-	expect("100.96.0.1:443", got, err, "edge-https:hello")
-
-	// No edge: a RST, which a dialler sees as a refused connection.
-	w.edgeUp.Store(false)
-	if _, err := peer.tcp(t, "100.96.0.1:443", "x"); !isRefused(err) {
-		t.Fatalf("100.96.0.1:443 without the edge: %v, want a refused connection", err)
+	// 80 and 443 of 100.96.0.1 are refused, even while the private edge's
+	// alias resolves: nothing is forwarded to the edge (qits-3261).
+	for _, addr := range []string{"100.96.0.1:80", "100.96.0.1:443"} {
+		if _, err := peer.tcp(t, addr, "x"); !isRefused(err) {
+			t.Fatalf("%s: %v, want a refused connection", addr, err)
+		}
 	}
 	rec.waitFor(t, "the refused 443", func(r flowlog.Record) bool {
-		return r.DstPort == 443 && r.Result == flowlog.Unreachable && r.DstAlias == edgeAlias
+		return r.DstIP == "100.96.0.1" && r.DstPort == 443 && r.Result == flowlog.Refused && r.DstAlias == ""
 	})
-	if _, err := peer.udp(t, "100.96.0.1:53", "q"); err == nil {
-		t.Fatal("100.96.0.1:53 answered with neither alias resolving")
-	}
 
 	// Other ports of 100.96.0.1, refused dials and unrouted addresses: RST.
 	for _, addr := range []string{"100.96.0.1:22", "10.231.0.6:7000", "192.168.1.1:80"} {

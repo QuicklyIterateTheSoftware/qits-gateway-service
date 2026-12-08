@@ -88,7 +88,7 @@ func Start(o Options) (*Gateway, error) {
 	g.Forwarder = &forward.Forwarder{
 		Rules: forward.Rules{
 			Self: c.TunnelAddress(), Routed: c.RoutedCIDRs,
-			DNSAlias: c.DNSAlias, EdgeAlias: c.EdgeAlias, DNSPort: c.DNSPort,
+			DNSAlias: c.DNSAlias, DNSPort: c.DNSPort,
 		},
 		Lookup: o.Lookup, Dial: o.Dial, Flows: g.Flows, Log: o.Log, UDPIdle: o.UDPIdle,
 	}
