@@ -72,6 +72,9 @@ type Manager struct {
 	Kick int
 	// Wait is the long-poll's wait.
 	Wait time.Duration
+	// StrandedAfter is when Sync names the saved peers that made no
+	// handshake since the start; zero is 2 minutes.
+	StrandedAfter time.Duration
 
 	mu       sync.Mutex
 	peers    map[string]*entry // by public key
@@ -80,6 +83,7 @@ type Manager struct {
 	ready    atomic.Bool
 	booted   time.Time
 	dirty    bool // an endpoint changed outside Sync and is not saved
+	stranded bool // the stranded peers were logged
 }
 
 type entry struct {
@@ -302,10 +306,38 @@ func (m *Manager) Sync() error {
 			}
 		}
 	}
+	m.logStrandedLocked()
 	if changed || m.dirty {
 		return m.saveLocked()
 	}
 	return nil
+}
+
+// logStrandedLocked warns once, StrandedAfter the start, about saved peers
+// that made no handshake yet. A peer may just be offline. But a stale UDP
+// conntrack entry on the host, left from the task before, also looks like
+// this (qits-3554).
+func (m *Manager) logStrandedLocked() {
+	after := m.StrandedAfter
+	if after <= 0 {
+		after = 2 * time.Minute
+	}
+	if m.stranded || time.Since(m.booted) < after {
+		return
+	}
+	m.stranded = true
+	var names []string
+	for _, en := range m.peers {
+		if en.kicking {
+			names = append(names, en.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	sort.Strings(names)
+	m.Log.Warn("saved peers made no handshake since the start; offline, or held by a stale conntrack entry on the host",
+		"count", len(names), "peers", len(m.peers), "names", names, "sinceBootMs", time.Since(m.booted).Milliseconds())
 }
 
 // RunSync calls Sync every interval until ctx ends.

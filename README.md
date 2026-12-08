@@ -67,6 +67,20 @@ container's limit (`memory:` in `.config/qits/deployments.yml`):
   `stalledFlows`, `heapLiveBytes`, `heapInUseBytes`, `runtimeBytes`, `goroutines`,
   `memoryLimitBytes`, `shedTotal`, `refusedTotal`.
 
+## Restarts and the host's conntrack table
+
+The tunnel port is published in host mode, so docker DNATs UDP 47812 to the task's address on
+`docker_gwbridge`. A new task gets a new address. Docker (29.7.2) clears the UDP conntrack entries
+whose original destination port is 47812 when it sets up the new task's port mapping. It does not
+clear an entry the old task opened itself (original source port 47812: the gateway's handshake to a
+saved endpoint at boot). The peer's packets keep matching that entry's reply side, go to the old
+address and are lost, and they keep the entry alive. The new task's own packets leave from another
+host port, which a peer behind NAT drops. The peer stays cut off.
+
+The gateway cannot change the host's conntrack table. Two minutes after a start it logs a WARN
+naming the saved peers that made no handshake yet (offline, or held this way). The cleanup belongs
+on the node, on every start of the task (qits-3554).
+
 ## The key
 
 `/state/private.key` (base64 of 32 bytes, the edge's format) with its record in `/state/key.json`:
