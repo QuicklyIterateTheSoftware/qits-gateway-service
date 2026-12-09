@@ -10,8 +10,9 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
 ## What it does
 
 - **Forwards flows.** It accepts a peer's TCP SYN only after its own dial to the destination
-  succeeded, and answers RST otherwise. A UDP session closes after 60 s without a datagram.
-  ICMP echo is answered for `100.96.0.1` only.
+  succeeded, and answers RST otherwise. A UDP session closes after 60 s without a datagram, a DNS
+  session (port 53) after 10 s. A peer's TCP connection ends about 2 minutes after the peer stops
+  answering (keepalive and user timeout). ICMP echo is answered for `100.96.0.1` only.
 
   | Destination | Goes to |
   |---|---|
@@ -39,7 +40,8 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
   long flow (`"interim": true`):
   `{start, end, peerId, peerName, peerKind, peerTunnelIp, peerEndpoint, proto, dstIp, dstPort,
   dstAlias?, bytesIn, bytesOut, result, durationMs}`. `bytesIn` is what the peer sent, `bytesOut`
-  what it received. `result` is `ok`, `refused`, `timeout`, `reset` or `unreachable`. Handshakes,
+  what it received. `result` is `ok`, `refused`, `timeout`, `reset`, `unreachable` or `shed` (see
+  "Memory"). Handshakes,
   endpoint changes and peer changes are on `qits.gateway.peer`. Logs go to stdout as JSON lines and,
   as OTLP/HTTP protobuf (the only form qits-observability takes), to qits-observability with the
   gateway's bearer, under `OTEL_SERVICE_NAME` and the deployer's `OTEL_RESOURCE_ATTRIBUTES`.
@@ -47,6 +49,41 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
   the device runs (so UDP is bound) and a peer set is applied. The saved snapshot counts, and on a
   cold boot no snapshot is the empty set, so the gateway is ready without network-access. The
   probes are not in an OpenAPI document: the gateway serves no API.
+
+## Memory
+
+The gateway holds every peer flow in its own memory (qits-3554). These rules keep it inside the
+container's limit (`memory:` in `.config/qits/deployments.yml`):
+
+- **Soft limit.** At start it reads the cgroup limit (`/sys/fs/cgroup/memory.max`) and sets the Go
+  runtime's soft limit a fifth below it, at least 32 MiB below. A `GOMEMLIMIT` that is lower stays.
+- **Buffers per flow.** A TCP flow's send buffer is 512 KiB, its receive buffer 256 KiB, and
+  neither grows past 512 KiB (gVisor's defaults: 1 MiB, growing to 4 MiB). A peer that reads slower
+  than a service sends fills the send buffer, so this bounds what one flow holds.
+- **Flow limits.** At most 1024 TCP flows and 512 UDP sessions. At the limit the flow idle longest
+  (no byte for 15 s) is reset to make room; with no idle flow the new one is refused.
+- **Memory pressure.** When the live heap passes 75 % of the soft limit, new flows are refused and
+  every second a tenth of the idle flows are reset, longest idle first.
+- A shed or refused flow has `result: shed` in the flow log. A WARN with the counts is logged at
+  most every 10 s.
+- **Load log.** Every minute an INFO record `load` on `qits.gateway`: `tcpFlows`, `udpFlows`,
+  `bufferedBytes` (what waits to be read, plus the whole send buffer of each stalled flow),
+  `stalledFlows`, `heapLiveBytes`, `heapInUseBytes`, `runtimeBytes`, `goroutines`,
+  `memoryLimitBytes`, `shedTotal`, `refusedTotal`.
+
+## Restarts and the host's conntrack table
+
+The tunnel port is published in host mode, so docker DNATs UDP 47812 to the task's address on
+`docker_gwbridge`. A new task gets a new address. Docker (29.7.2) clears the UDP conntrack entries
+whose original destination port is 47812 when it sets up the new task's port mapping. It does not
+clear an entry the old task opened itself (original source port 47812: the gateway's handshake to a
+saved endpoint at boot). The peer's packets keep matching that entry's reply side, go to the old
+address and are lost, and they keep the entry alive. The new task's own packets leave from another
+host port, which a peer behind NAT drops. The peer stays cut off.
+
+The gateway cannot change the host's conntrack table. Two minutes after a start it logs a WARN
+naming the saved peers that made no handshake yet (offline, or held this way). The cleanup belongs
+on the node, on every start of the task (qits-3554).
 
 ## The key
 
@@ -130,7 +167,9 @@ the gateway does not start. The rest have defaults:
 `internal/app` proves the data plane in one process: a second wireguard-go on its own netstack is a
 peer, and reaches a TCP and a UDP test service by their 10.231 addresses and qits-dns at `100.96.0.1:53`
 through the gateway, and is refused on its other ports. It also restarts the gateway with network-access down and checks
-that the saved peer is set and the gateway starts the handshake.
+that the saved peer is set and the gateway starts the handshake. `load_test.go` opens more flows
+than the limit to a service that sends without pause, to a peer that reads nothing: it checks the
+limit, the buffers per flow and the heap, and that all of it is freed when the flows close.
 
 The contract tests link libpact_ffi 0.5.12 (the ci-slot image has it in `/usr/local/lib`;
 elsewhere run with `CGO_LDFLAGS=-L<dir> LD_LIBRARY_PATH=<dir>`). Rewrite `pacts/` with

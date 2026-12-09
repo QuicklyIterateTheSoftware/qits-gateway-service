@@ -19,6 +19,7 @@ import (
 	"qits.wohlben.eu/qits-gateway-service/internal/forward"
 	"qits.wohlben.eu/qits-gateway-service/internal/health"
 	"qits.wohlben.eu/qits-gateway-service/internal/key"
+	"qits.wohlben.eu/qits-gateway-service/internal/memlimit"
 	"qits.wohlben.eu/qits-gateway-service/internal/netstack"
 	"qits.wohlben.eu/qits-gateway-service/internal/peers"
 )
@@ -37,7 +38,19 @@ type Options struct {
 	Log, PeerLog, FlowLog *slog.Logger
 	// UDPIdle replaces the 60 s UDP idle close (tests).
 	UDPIdle time.Duration
+	// Limits bound the open flows; zero values are the defaults.
+	Limits forward.Limits
+	// Pressure replaces the memory check that sheds flows (tests); nil is
+	// memlimit.Pressure(PressureShare).
+	Pressure func() bool
 }
+
+// PressureShare: above this share of the soft memory limit in live heap, the
+// gateway refuses new flows and closes idle ones.
+const PressureShare = 0.75
+
+// LoadInterval is how often the load is logged.
+const LoadInterval = time.Minute
 
 // Gateway is the running data plane.
 type Gateway struct {
@@ -49,6 +62,7 @@ type Gateway struct {
 	Flows     *flowlog.Log
 	Probes    *health.Probes
 
+	log    *slog.Logger
 	closed chan struct{}
 }
 
@@ -81,16 +95,21 @@ func Start(o Options) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Gateway{Key: k, TUN: t, closed: make(chan struct{})}
+	g := &Gateway{Key: k, TUN: t, log: o.Log, closed: make(chan struct{})}
 	pm := &peers.Manager{Poller: o.Poller, StateDir: c.StateDir, Log: o.PeerLog, Wait: c.PollWait}
 	g.Peers = pm
 	g.Flows = &flowlog.Log{Peers: pm.Lookup, Emit: emitter(o.FlowLog)}
+	pressure := o.Pressure
+	if pressure == nil {
+		pressure = func() bool { return memlimit.Pressure(PressureShare) }
+	}
 	g.Forwarder = &forward.Forwarder{
 		Rules: forward.Rules{
 			Self: c.TunnelAddress(), Routed: c.RoutedCIDRs,
 			DNSAlias: c.DNSAlias, DNSPort: c.DNSPort,
 		},
 		Lookup: o.Lookup, Dial: o.Dial, Flows: g.Flows, Log: o.Log, UDPIdle: o.UDPIdle,
+		Limits: o.Limits, Pressure: pressure,
 	}
 	t.Forward(g.Forwarder.TCP, g.Forwarder.UDP)
 	d, err := device.Up(t, o.Bind, k.Private, c.ListenPort, o.Log.With("component", "wireguard"))
@@ -139,12 +158,40 @@ func (g *Gateway) up() error {
 	}
 }
 
-// Run long-polls the peers, saves endpoints every 10 s and ticks the flow log
-// until ctx ends.
+// Run long-polls the peers, saves endpoints every 10 s, ticks the flow log,
+// sheds flows under memory pressure and logs the load every minute, until
+// ctx ends.
 func (g *Gateway) Run(ctx context.Context) {
 	go g.Peers.RunSync(ctx, 10*time.Second)
 	go g.Flows.Run(ctx.Done())
+	go g.Forwarder.Run(ctx.Done())
+	go g.runLoad(ctx)
 	g.Peers.RunPoll(ctx)
+}
+
+func (g *Gateway) runLoad(ctx context.Context) {
+	t := time.NewTicker(LoadInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			g.LogLoad()
+		}
+	}
+}
+
+// LogLoad writes one "load" record: open flows, bytes the stack buffers for
+// them, the heap and the memory limit (qits-3554).
+func (g *Gateway) LogLoad() {
+	st := g.Forwarder.Stats()
+	h := memlimit.Read()
+	g.log.Info("load",
+		"tcpFlows", st.TCP, "udpFlows", st.UDP, "bufferedBytes", st.Buffered, "stalledFlows", st.Stalled,
+		"heapLiveBytes", h.Live, "heapInUseBytes", h.InUse, "runtimeBytes", h.Total,
+		"goroutines", h.Goroutines, "memoryLimitBytes", memlimit.Limit(),
+		"shedTotal", st.Shed, "refusedTotal", st.Refused)
 }
 
 // Close stops the device and the stack.

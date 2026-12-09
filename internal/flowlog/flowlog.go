@@ -23,6 +23,8 @@ const (
 	Timeout     = "timeout"
 	Reset       = "reset"
 	Unreachable = "unreachable"
+	// Shed: the gateway refused or closed the flow to protect its memory.
+	Shed = "shed"
 )
 
 // Peer is who opened a flow, as the gateway knows the peer.

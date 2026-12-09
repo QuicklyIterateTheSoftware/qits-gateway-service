@@ -13,7 +13,8 @@
 //     platform.
 //
 // A TCP SYN is accepted only after the gateway's own dial succeeded; a failed
-// dial answers RST. A UDP session closes after UDPIdle without a datagram.
+// dial answers RST. A UDP session closes after UDPIdle without a datagram, a
+// DNS session (port 53) after DNSIdle. Limits bound the open flows.
 package forward
 
 import (
@@ -29,6 +30,7 @@ import (
 	"syscall"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
@@ -76,6 +78,14 @@ type Forwarder struct {
 	DialTimeout time.Duration
 	// UDPIdle closes a quiet UDP session; zero is 60 s.
 	UDPIdle time.Duration
+	// DNSIdle closes a quiet UDP session to port 53; zero is 10 s. A DNS
+	// client uses a new port for most queries, so these sessions are many.
+	DNSIdle time.Duration
+	// Limits bound the open flows.
+	Limits Limits
+	// Pressure is true when the heap is near the memory limit: new flows are
+	// refused and idle flows are closed. nil is never.
+	Pressure func() bool
 	// Log is for failures of the forwarder itself.
 	Log *slog.Logger
 	// AliasTTL is how long a lookup of an alias is reused; zero is 5 s. It is
@@ -83,14 +93,24 @@ type Forwarder struct {
 	AliasTTL time.Duration
 
 	cache sync.Map // alias → cached
+	table table
 }
+
+// Keepalive and user timeout of a peer's TCP connection. gVisor's defaults
+// keep a flow to a vanished peer for over 2 hours; these end it in about
+// 2 minutes and free its buffers.
+const (
+	keepaliveIdle     = 60 * time.Second
+	keepaliveInterval = 15 * time.Second
+	keepaliveCount    = 4
+	userTimeout       = 2 * time.Minute
+)
 
 type cached struct {
 	addr netip.Addr
 	ok   bool
 	at   time.Time
 }
-
 
 // Static decides what can be decided without a lookup: whether a rule takes
 // the destination at all. It is the check a UDP datagram gets before the
@@ -201,6 +221,13 @@ func (f *Forwarder) TCP(req *tcp.ForwarderRequest) {
 	src := addrPort(id.RemoteAddress, id.RemotePort)
 	dst := addrPort(id.LocalAddress, id.LocalPort)
 	flow := f.Flows.Start("tcp", src, dst)
+	sl := f.admit("tcp")
+	if sl == nil {
+		req.Complete(true)
+		flow.End(flowlog.Shed)
+		return
+	}
+	defer f.release(sl)
 	ctx := context.Background()
 	target, err := f.Resolve(ctx, "tcp", dst)
 	if target.Alias != "" {
@@ -227,8 +254,33 @@ func (f *Forwarder) TCP(req *tcp.ForwarderRequest) {
 	}
 	req.Complete(false)
 	ep.SocketOptions().SetKeepAlive(true)
+	idle, interval, uto := tcpip.KeepaliveIdleOption(keepaliveIdle), tcpip.KeepaliveIntervalOption(keepaliveInterval), tcpip.TCPUserTimeoutOption(userTimeout)
+	_ = ep.SetSockOpt(&idle)
+	_ = ep.SetSockOpt(&interval)
+	_ = ep.SetSockOpt(&uto)
+	_ = ep.SetSockOptInt(tcpip.KeepaliveCountOption, keepaliveCount)
 	peer := gonet.NewTCPConn(&wq, ep)
-	flow.End(relayTCP(peer, upstream, flow))
+	sl.attach(func() {
+		// A reset frees the buffers at once; a close would keep sending them.
+		ep.Abort()
+		if tc, ok := upstream.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		upstream.Close()
+	}, func() (int64, bool) {
+		// gVisor tells what waits to be read, not what waits to be sent. A
+		// write to the peer that blocks means its send buffer is full.
+		n, _ := ep.GetSockOptInt(tcpip.ReceiveQueueSizeOption)
+		bytes := int64(max(n, 0))
+		stalled := sl.stalled()
+		if stalled {
+			bytes += ep.SocketOptions().GetSendBufferSize()
+		}
+		return bytes, stalled
+	})
+	in := func(n int64) { flow.In(n); sl.touch() }
+	out := func(n int64) { flow.Out(n); sl.touch() }
+	flow.End(sl.result(relayTCP(&blockWatch{Conn: peer, s: sl}, upstream, in, out)))
 }
 
 func resultOf(err error) string {
@@ -240,18 +292,22 @@ func resultOf(err error) string {
 
 type halfCloser interface{ CloseWrite() error }
 
-// relayTCP copies both ways until both are done, passing a half-close on.
-func relayTCP(peer, upstream net.Conn, flow *flowlog.Flow) string {
+// relayTCP copies both ways until both are done. A clean end of one side
+// (EOF) is passed on as a half-close. Any error closes both sides: else a
+// silent service would hold the other side, and its buffers, for ever.
+func relayTCP(peer, upstream net.Conn, in, out func(int64)) string {
 	var reset atomic.Bool
 	var wg sync.WaitGroup
 	pipe := func(dst, src net.Conn, count func(int64)) {
 		defer wg.Done()
 		_, err := io.Copy(countingWriter{dst, count}, src)
-		if err != nil && classify(err) == flowlog.Reset {
-			reset.Store(true)
-			// A reset on one side resets the other.
-			if tc, ok := dst.(*net.TCPConn); ok {
-				_ = tc.SetLinger(0)
+		if err != nil {
+			if classify(err) == flowlog.Reset {
+				reset.Store(true)
+				// A reset on one side resets the other.
+				if tc, ok := dst.(*net.TCPConn); ok {
+					_ = tc.SetLinger(0)
+				}
 			}
 			dst.Close()
 			src.Close()
@@ -264,8 +320,8 @@ func relayTCP(peer, upstream net.Conn, flow *flowlog.Flow) string {
 		}
 	}
 	wg.Add(2)
-	go pipe(upstream, peer, flow.In)
-	go pipe(peer, upstream, flow.Out)
+	go pipe(upstream, peer, in)
+	go pipe(peer, upstream, out)
 	wg.Wait()
 	peer.Close()
 	upstream.Close()
@@ -295,9 +351,15 @@ func (f *Forwarder) UDP(req *udp.ForwarderRequest) {
 		f.Flows.Start("udp", src, dst).End(flowlog.Refused)
 		return
 	}
+	sl := f.admit("udp")
+	if sl == nil {
+		f.Flows.Start("udp", src, dst).End(flowlog.Shed)
+		return
+	}
 	var wq waiter.Queue
 	ep, tcpErr := req.CreateEndpoint(&wq)
 	if tcpErr != nil {
+		f.release(sl)
 		if f.Log != nil {
 			f.Log.Warn("a UDP session could not be opened", "src", src, "dst", dst, "error", tcpErr.String())
 		}
@@ -305,10 +367,11 @@ func (f *Forwarder) UDP(req *udp.ForwarderRequest) {
 	}
 	flow := f.Flows.Start("udp", src, dst)
 	peer := gonet.NewUDPConn(&wq, ep)
-	go f.relayUDP(peer, dst, flow)
+	go f.relayUDP(peer, ep, dst, flow, sl)
 }
 
-func (f *Forwarder) relayUDP(peer *gonet.UDPConn, dst netip.AddrPort, flow *flowlog.Flow) {
+func (f *Forwarder) relayUDP(peer *gonet.UDPConn, ep tcpip.Endpoint, dst netip.AddrPort, flow *flowlog.Flow, sl *slot) {
+	defer f.release(sl)
 	defer peer.Close()
 	ctx := context.Background()
 	target, err := f.Resolve(ctx, "udp", dst)
@@ -329,10 +392,20 @@ func (f *Forwarder) relayUDP(peer *gonet.UDPConn, dst netip.AddrPort, flow *flow
 	if idle <= 0 {
 		idle = 60 * time.Second
 	}
+	if dst.Port() == 53 {
+		idle = f.DNSIdle
+		if idle <= 0 {
+			idle = 10 * time.Second
+		}
+	}
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
 	var once sync.Once
 	stop := func() { once.Do(func() { peer.Close(); upstream.Close() }) }
+	sl.attach(stop, func() (int64, bool) {
+		n, _ := ep.GetSockOptInt(tcpip.ReceiveQueueSizeOption)
+		return int64(max(n, 0)), false
+	})
 	var wg sync.WaitGroup
 	pipe := func(from, to net.Conn, count func(int64)) {
 		defer wg.Done()
@@ -349,6 +422,7 @@ func (f *Forwarder) relayUDP(peer *gonet.UDPConn, dst netip.AddrPort, flow *flow
 				return
 			}
 			last.Store(time.Now().UnixNano())
+			sl.touch()
 			count(int64(n))
 			if _, err := to.Write(buf[:n]); err != nil {
 				return
@@ -359,7 +433,7 @@ func (f *Forwarder) relayUDP(peer *gonet.UDPConn, dst netip.AddrPort, flow *flow
 	go pipe(peer, upstream, flow.In)
 	go pipe(upstream, peer, flow.Out)
 	wg.Wait()
-	flow.End(flowlog.OK)
+	flow.End(sl.result(flowlog.OK))
 }
 
 // String is a target as host:port, for logs.

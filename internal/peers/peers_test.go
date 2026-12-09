@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,4 +157,51 @@ func TestBootKeepsTheSnapshotEndpointsOverAnOlderEdgeFile(t *testing.T) {
 	if d.peers["A"].Endpoint != "1.2.3.4:5" {
 		t.Fatalf("endpoint %s, want the snapshot's", d.peers["A"].Endpoint)
 	}
+}
+
+// A saved peer with no handshake StrandedAfter the start is named once.
+func TestStrandedPeersAreNamedOnce(t *testing.T) {
+	dir := t.TempDir()
+	snap := Snapshot{Revision: "r1", SavedAt: time.Now(), Peers: []Saved{
+		{Peer: Peer{PeerID: "1", Name: "phone", PublicKey: "A", TunnelIP: "100.96.0.10"}, Endpoint: "203.0.113.1:5000"},
+		{Peer: Peer{PeerID: "2", Name: "node", PublicKey: "B", TunnelIP: "100.96.0.11"}, Endpoint: "203.0.113.2:5000"},
+	}}
+	raw, _ := json.Marshal(snap)
+	os.WriteFile(filepath.Join(dir, SnapshotFile), raw, 0o600)
+	d := newFake()
+	var out recorder
+	m := &Manager{Device: d, StateDir: dir, Log: slog.New(slog.NewJSONHandler(&out, nil)), StrandedAfter: time.Millisecond}
+	if err := m.Boot(nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	d.state["B"] = device.State{LastHandshake: time.Now()}
+	time.Sleep(2 * time.Millisecond)
+	_ = m.Sync()
+	_ = m.Sync()
+	lines := out.lines("saved peers made no handshake")
+	if len(lines) != 1 {
+		t.Fatalf("want one warning, got %d: %v", len(lines), lines)
+	}
+	var rec struct {
+		Count int      `json:"count"`
+		Names []string `json:"names"`
+	}
+	json.Unmarshal([]byte(lines[0]), &rec)
+	if rec.Count != 1 || len(rec.Names) != 1 || rec.Names[0] != "phone" {
+		t.Fatalf("the warning: %s", lines[0])
+	}
+}
+
+type recorder struct{ b []byte }
+
+func (r *recorder) Write(p []byte) (int, error) { r.b = append(r.b, p...); return len(p), nil }
+
+func (r *recorder) lines(msg string) []string {
+	var out []string
+	for _, l := range strings.Split(string(r.b), "\n") {
+		if strings.Contains(l, msg) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
