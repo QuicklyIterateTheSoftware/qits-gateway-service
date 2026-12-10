@@ -23,11 +23,6 @@ volumes: private:state:/state
 # THE TUNNEL PORT, in host mode: WireGuard needs the peer's real source address.
 publish_mode: host
 publishes: 47812:47812/udp
-# KEEP, although qits-edge-private is retired: the deployer records 47812/udp as taken over from it.
-# Without this key the next deployment gives the port back to qits-edge-private, and the deployment
-# after it drops the publish (qits-deployments PublishOwners.settle). It can go once the deployer
-# makes a retired owner's taken-over ports the taker's own.
-takes_over_publishes_from: qits-edge-private
 
 # One Go process; WireGuard and the TCP/IP stack run in it. wireguard-go and
 # the gVisor netstack end every peer flow in this process: steady load is

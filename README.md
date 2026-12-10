@@ -113,9 +113,8 @@ tunnel. There is no standby mode. The settings that chose it (`QITS_GATEWAY_HOLD
 `QITS_GATEWAY_IMPORT_DIR`) are refused at start. One task runs, `stop-first`, because two tasks with
 one key would fight over every peer's endpoint.
 
-`takes_over_publishes_from: qits-edge-private` stays in `deployments.yml` for now: the deployer
-records 47812/udp as taken over from the edge, and without the key it would give the port back to
-the retired edge.
+47812/udp is the gateway's own. It took the port over from qits-edge-private at the cutover; the
+deployer keeps a port taken from a retired application with the taker (qits-deployments 5e9499ad).
 
 ## Why it imports no qits module
 
