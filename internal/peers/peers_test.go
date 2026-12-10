@@ -62,7 +62,7 @@ func manager(t *testing.T, dir string, d Device) *Manager {
 func TestApplyChangesOnePeerAtATime(t *testing.T) {
 	d := newFake()
 	m := manager(t, t.TempDir(), d)
-	if err := m.Boot(nil, time.Time{}); err != nil || !m.Ready() {
+	if err := m.Boot(); err != nil || !m.Ready() {
 		t.Fatalf("boot: %v, ready %v", err, m.Ready())
 	}
 	a := Answer{Revision: "r1", Peers: []Peer{
@@ -109,9 +109,7 @@ func TestBootRestoresTheSnapshotWithEndpointsAndAKick(t *testing.T) {
 	}
 	d := newFake()
 	m := manager(t, dir, d)
-	// The edge's file is newer: its endpoints win; B gets one it had none of.
-	edge := map[string]string{"B": "5.6.7.8:9", "C": "7.7.7.7:7"}
-	if err := m.Boot(edge, time.Now()); err != nil {
+	if err := m.Boot(); err != nil {
 		t.Fatal(err)
 	}
 	if m.Revision() != "r9" || !m.Ready() {
@@ -119,8 +117,8 @@ func TestBootRestoresTheSnapshotWithEndpointsAndAKick(t *testing.T) {
 	}
 	want := map[string]device.Peer{
 		"A": {PublicKey: "A", TunnelIP: netip.MustParseAddr("100.96.0.10"), Endpoint: "1.2.3.4:5", Keepalive: 25},
-		"B": {PublicKey: "B", TunnelIP: netip.MustParseAddr("100.96.0.11"), Endpoint: "5.6.7.8:9", Keepalive: 25},
-		"C": {PublicKey: "C", TunnelIP: netip.MustParseAddr("100.96.0.12"), Endpoint: "7.7.7.7:7", Keepalive: 25},
+		"B": {PublicKey: "B", TunnelIP: netip.MustParseAddr("100.96.0.11")},
+		"C": {PublicKey: "C", TunnelIP: netip.MustParseAddr("100.96.0.12"), Endpoint: "9.9.9.9:9", Keepalive: 25},
 	}
 	for k, w := range want {
 		if d.peers[k] != w {
@@ -132,30 +130,14 @@ func TestBootRestoresTheSnapshotWithEndpointsAndAKick(t *testing.T) {
 	if err := m.Sync(); err != nil {
 		t.Fatal(err)
 	}
-	if d.peers["A"].Keepalive != 0 || d.peers["B"].Keepalive != 25 {
-		t.Fatalf("keepalives after the handshake: A %d, B %d", d.peers["A"].Keepalive, d.peers["B"].Keepalive)
+	if d.peers["A"].Keepalive != 0 || d.peers["C"].Keepalive != 25 {
+		t.Fatalf("keepalives after the handshake: A %d, C %d", d.peers["A"].Keepalive, d.peers["C"].Keepalive)
 	}
 	raw, _ = os.ReadFile(filepath.Join(dir, SnapshotFile))
 	var saved Snapshot
 	_ = json.Unmarshal(raw, &saved)
 	if saved.Peers[0].Endpoint != "1.2.3.4:6" || saved.Revision != "r9" {
 		t.Fatalf("saved %+v", saved)
-	}
-}
-
-func TestBootKeepsTheSnapshotEndpointsOverAnOlderEdgeFile(t *testing.T) {
-	dir := t.TempDir()
-	snap := Snapshot{Revision: "r1", SavedAt: time.Now(), Peers: []Saved{
-		{Peer: Peer{PeerID: "1", PublicKey: "A", TunnelIP: "100.96.0.10"}, Endpoint: "1.2.3.4:5"},
-	}}
-	raw, _ := json.Marshal(snap)
-	_ = os.WriteFile(filepath.Join(dir, SnapshotFile), raw, 0o600)
-	d := newFake()
-	if err := manager(t, dir, d).Boot(map[string]string{"A": "7.7.7.7:7"}, time.Now().Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if d.peers["A"].Endpoint != "1.2.3.4:5" {
-		t.Fatalf("endpoint %s, want the snapshot's", d.peers["A"].Endpoint)
 	}
 }
 
@@ -171,7 +153,7 @@ func TestStrandedPeersAreNamedOnce(t *testing.T) {
 	d := newFake()
 	var out recorder
 	m := &Manager{Device: d, StateDir: dir, Log: slog.New(slog.NewJSONHandler(&out, nil)), StrandedAfter: time.Millisecond}
-	if err := m.Boot(nil, time.Time{}); err != nil {
+	if err := m.Boot(); err != nil {
 		t.Fatal(err)
 	}
 	d.state["B"] = device.State{LastHandshake: time.Now()}

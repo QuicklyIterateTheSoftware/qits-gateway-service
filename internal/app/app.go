@@ -31,6 +31,9 @@ type Options struct {
 	Bind conn.Bind
 	// Poller is the peer long-poll.
 	Poller peers.Poller
+	// Named says which key network-access renders configs with; it is asked
+	// only when the state volume holds no key (key.Load).
+	Named key.Named
 	// Lookup and Dial replace the forwarder's resolver and dialer (tests).
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dial   func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -70,26 +73,14 @@ type Gateway struct {
 // does not ask network-access: Run does.
 func Start(o Options) (*Gateway, error) {
 	c := o.Config
-	k, err := key.Load(c.StateDir, c.ImportDir)
+	k, err := key.Load(c.StateDir, o.Named)
 	if err != nil {
 		return nil, err
 	}
-	switch k.Changed {
-	case "imported":
-		o.Log.Info("took the private edge's WireGuard key from the import volume", "publicKey", k.Public)
-	case "replaced":
-		o.Log.Info("replaced the generated, never reported key with the private edge's key", "publicKey", k.Public)
-	case "generated":
-		o.Log.Warn("generated a new WireGuard key: the import volume holds no key", "publicKey", k.Public)
-	}
-	if !c.HoldsTunnel {
-		cleared, err := k.Forget()
-		if err != nil {
-			return nil, err
-		}
-		if cleared {
-			o.Log.Warn("standby: cleared the reported mark of the key; the private edge holds the tunnel", "publicKey", k.Public)
-		}
+	if k.Changed == "generated" {
+		o.Log.Warn("generated a new WireGuard key: the state volume held none and network-access names no edge (a cold boot)", "publicKey", k.Public)
+	} else {
+		o.Log.Info("the WireGuard key from the state volume", "publicKey", k.Public, "origin", k.Origin, "reported", k.Reported)
 	}
 	t, err := netstack.New(c.TunnelAddress(), c.MTU)
 	if err != nil {
@@ -119,11 +110,7 @@ func Start(o Options) (*Gateway, error) {
 	}
 	g.Device = d
 	pm.Device = d
-	edge, edgeAt, err := key.EdgeEndpoints(c.ImportDir)
-	if err != nil {
-		o.Log.Warn("the edge's endpoints are unreadable; peers start without them", "error", err)
-	}
-	if err := pm.Boot(edge, edgeAt); err != nil {
+	if err := pm.Boot(); err != nil {
 		d.Close()
 		return nil, err
 	}

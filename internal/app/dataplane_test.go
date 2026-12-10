@@ -187,14 +187,14 @@ func testLogger(t *testing.T) *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func testConfig(state, imp string) config.Config {
+func testConfig(state string) config.Config {
 	return config.Config{
 		Domain: "example.test", Environment: "dev", Application: "qits-gateway",
-		StateDir: state, ImportDir: imp, ListenPort: 0,
+		StateDir: state, ListenPort: 0,
 		Address: netip.MustParsePrefix("100.96.0.1/24"), MTU: 1380,
 		RoutedCIDRs: []netip.Prefix{netip.MustParsePrefix("10.231.0.0/20")},
 		DNSAlias:    dnsAlias, DNSPort: 5300,
-		PollWait: 25 * time.Second, HoldsTunnel: true,
+		PollWait: 25 * time.Second,
 	}
 }
 
@@ -202,7 +202,7 @@ func startGateway(t *testing.T, cfg config.Config, w *world, poller peers.Poller
 	t.Helper()
 	log := testLogger(t)
 	g, err := Start(Options{
-		Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial,
+		Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
 		Log: log, PeerLog: log, FlowLog: log, UDPIdle: 2 * time.Second,
 	})
 	if err != nil {
@@ -322,16 +322,16 @@ func (p *testPeer) udp(t *testing.T, addr, msg string) (string, error) {
 
 func newWorld(t *testing.T) *world {
 	w := &world{targets: map[string]string{
-		"tcp 10.231.0.5:7000":   tcpService(t, "tcp-service"),
-		"udp 10.231.0.5:7001":   udpService(t, "udp-service"),
-		"udp 10.231.1.53:5300":  udpService(t, "qits-dns"),
-		"tcp 10.231.1.53:5300":  tcpService(t, "qits-dns"),
-		"udp 10.231.1.80:5300":  udpService(t, "edge-dns"),
-		"tcp 10.231.1.80:5300":  tcpService(t, "edge-dns"),
-		"tcp 10.231.1.80:80":    tcpService(t, "edge-http"),
-		"tcp 10.231.1.80:443":   tcpService(t, "edge-https"),
-		"tcp closed":            closedPort(t),
-		"udp closed":            "127.0.0.1:9",
+		"tcp 10.231.0.5:7000":  tcpService(t, "tcp-service"),
+		"udp 10.231.0.5:7001":  udpService(t, "udp-service"),
+		"udp 10.231.1.53:5300": udpService(t, "qits-dns"),
+		"tcp 10.231.1.53:5300": tcpService(t, "qits-dns"),
+		"udp 10.231.1.80:5300": udpService(t, "edge-dns"),
+		"tcp 10.231.1.80:5300": tcpService(t, "edge-dns"),
+		"tcp 10.231.1.80:80":   tcpService(t, "edge-http"),
+		"tcp 10.231.1.80:443":  tcpService(t, "edge-https"),
+		"tcp closed":           closedPort(t),
+		"udp closed":           "127.0.0.1:9",
 	}}
 	w.dnsUp.Store(true)
 	w.edgeUp.Store(true)
@@ -341,7 +341,7 @@ func newWorld(t *testing.T) *world {
 func TestDataPlane(t *testing.T) {
 	w := newWorld(t)
 	rec := &flows{}
-	cfg := testConfig(t.TempDir(), t.TempDir())
+	cfg := testConfig(t.TempDir())
 	poller := &stubPoller{}
 	g, port := startGateway(t, cfg, w, poller, rec)
 	defer g.Close()
@@ -470,8 +470,8 @@ func waitUntil(t *testing.T, what string, ok func() bool) {
 // saved endpoint itself (T3.3).
 func TestRestartRestoresPeers(t *testing.T) {
 	w := newWorld(t)
-	state, imp := t.TempDir(), t.TempDir()
-	cfg := testConfig(state, imp)
+	state := t.TempDir()
+	cfg := testConfig(state)
 	first := &stubPoller{}
 	g, port := startGateway(t, cfg, w, first, nil)
 	peer := newTestPeer(t, g.Key.Public, port)
@@ -528,41 +528,51 @@ func TestRestartRestoresPeers(t *testing.T) {
 	})
 }
 
-// After a cutover the state volume says the key was reported. A rollback
-// redeploys the gateway standby: the start clears that mark, so the reporter's
-// "never replace, always report" rule for a reported key no longer applies.
-func TestStandbyClearsTheReportedMark(t *testing.T) {
-	state, edge := t.TempDir(), t.TempDir()
-	edgeKey := make([]byte, 32)
-	edgeKey[0], edgeKey[31] = 8, 64
-	if err := key.WriteFile(edge+"/private.key", []byte(base64.StdEncoding.EncodeToString(edgeKey)+"\n")); err != nil {
+// coldBoot is network-access naming no edge.
+func coldBoot() (string, bool, error) { return "", false, nil }
+
+// The state volume lost its key while network-access names one: the gateway
+// does not start, and writes no key.
+func TestALostKeyRefusesToStart(t *testing.T) {
+	state := t.TempDir()
+	cfg := testConfig(state)
+	log := testLogger(t)
+	_, err := Start(Options{
+		Config: cfg, Poller: &blockedPoller{}, Log: log, PeerLog: log, FlowLog: log,
+		Named: func() (string, bool, error) { return "UX1HCFP1svQLMYtnaxqivGSWmVmFLPBVltU7AwaIpWw=", true, nil },
+	})
+	if !errors.Is(err, key.ErrKeyLost) {
+		t.Fatalf("start: %v, want key.ErrKeyLost", err)
+	}
+	if _, err := os.Stat(state + "/private.key"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a key was written: %v", err)
+	}
+}
+
+// The live gateway's state: the key it took from the private edge at the
+// cutover, reported. With no edge volume it starts with that key, keeps the
+// mark, and does not ask network-access about the key.
+func TestTheCutoverKeyIsKeptWithoutTheEdgesVolume(t *testing.T) {
+	state := t.TempDir()
+	raw := make([]byte, 32)
+	raw[0], raw[31] = 8, 64
+	if err := key.WriteFile(state+"/private.key", []byte(base64.StdEncoding.EncodeToString(raw)+"\n")); err != nil {
 		t.Fatal(err)
 	}
-	cut, err := key.Load(state, edge) // the cutover start
+	if err := key.WriteFile(state+"/key.json", []byte(`{"origin":"imported","reported":true}`+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := key.Public(raw)
+	log := testLogger(t)
+	g, err := Start(Options{
+		Config: testConfig(state), Poller: &blockedPoller{}, Log: log, PeerLog: log, FlowLog: log,
+		Named: func() (string, bool, error) { t.Fatal("network-access was asked"); return "", false, nil },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cut.MarkReported(); err != nil {
-		t.Fatal(err)
-	}
-	w := newWorld(t)
-
-	holding := testConfig(state, t.TempDir())
-	g, _ := startGateway(t, holding, w, &blockedPoller{}, nil)
-	g.Close()
-	if !g.Key.Reported {
-		t.Fatal("a gateway that holds the tunnel lost its reported mark")
-	}
-
-	standby := testConfig(state, t.TempDir()) // no import mount
-	standby.HoldsTunnel = false
-	g, _ = startGateway(t, standby, w, &blockedPoller{}, nil)
-	g.Close()
-	if g.Key.Reported || g.Key.Public != cut.Public {
-		t.Fatalf("standby: reported %v, key %s (want the edge's %s, unmarked)", g.Key.Reported, g.Key.Public, cut.Public)
-	}
-	again, err := key.Load(state, t.TempDir())
-	if err != nil || again.Reported {
-		t.Fatalf("the cleared mark was not saved: %v %v", again.Reported, err)
+	defer g.Close()
+	if g.Key.Public != want || !g.Key.Reported {
+		t.Fatalf("key %s reported %v; want %s, reported", g.Key.Public, g.Key.Reported, want)
 	}
 }

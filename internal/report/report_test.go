@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"time"
 
 	"qits.wohlben.eu/qits-gateway-service/internal/key"
 )
@@ -25,11 +26,10 @@ type fakeNetworkAccess struct {
 	mu      sync.Mutex
 	edgeKey string // "" answers 404
 	puts    []Report
-	// deleteStatus is the answer to DELETE; 0 is 204 while a gateway row
-	// exists (after a PUT or with row set), else 404.
-	deleteStatus int
-	row          bool
-	deletes      int
+	// unavailable answers that many reads of the edge with 503 first.
+	unavailable int
+	gets        int
+	others      int // requests of any other method or path
 }
 
 func (f *fakeNetworkAccess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,11 +37,17 @@ func (f *fakeNetworkAccess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/network-access/api/private-edge":
+		f.gets++
+		if f.unavailable > 0 {
+			f.unavailable--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if f.edgeKey == "" {
 			http.NotFound(w, r)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"application": "qits-edge-private", "publicKey": f.edgeKey})
+		_ = json.NewEncoder(w).Encode(map[string]any{"application": "qits-gateway", "publicKey": f.edgeKey})
 	case r.Method == http.MethodPut && r.URL.Path == "/network-access/api/private-edges/qits-gateway":
 		var rep Report
 		raw, _ := io.ReadAll(r.Body)
@@ -50,20 +56,9 @@ func (f *fakeNetworkAccess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.puts = append(f.puts, rep)
-		f.row = true
 		w.WriteHeader(http.StatusNoContent)
-	case r.Method == http.MethodDelete && r.URL.Path == "/network-access/api/private-edges/qits-gateway":
-		f.deletes++
-		switch {
-		case f.deleteStatus != 0:
-			w.WriteHeader(f.deleteStatus)
-		case f.row:
-			f.row = false
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
 	default:
+		f.others++
 		http.NotFound(w, r)
 	}
 }
@@ -71,7 +66,7 @@ func (f *fakeNetworkAccess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func reporter(t *testing.T, na *fakeNetworkAccess, state string) (*Reporter, *key.Key, *netip.Addr) {
 	srv := httptest.NewServer(na)
 	t.Cleanup(srv.Close)
-	k, err := key.Load(state, t.TempDir())
+	k, err := key.Load(state, func() (string, bool, error) { return "", false, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +117,7 @@ func TestReportsWhenTheEdgeHasTheSameKey(t *testing.T) {
 	}
 }
 
-// The standby gateway holds a generated key: it must not take the configs over.
+// A generated key never reported must not take the configs over from another key.
 func TestDoesNotReportAnotherKeyThanTheEdges(t *testing.T) {
 	na := &fakeNetworkAccess{edgeKey: "AAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc="}
 	r, k, _ := reporter(t, na, t.TempDir())
@@ -137,51 +132,35 @@ func TestDoesNotReportAnotherKeyThanTheEdges(t *testing.T) {
 	}
 }
 
-// A rollback: the state volume still says the key was reported, and
-// network-access still holds the gateway's row. The standby gateway must not
-// report again; it deletes its row once.
-func TestStandbyNeverReportsAndDeletesItsRow(t *testing.T) {
-	na := &fakeNetworkAccess{row: true}
-	r, k, _ := reporter(t, na, t.TempDir())
-	if err := k.MarkReported(); err != nil {
-		t.Fatal(err)
-	}
-	na.edgeKey = k.Public
-	r.Standby = true
+// The gateway is the only tunnel holder: it never deletes its own row, and
+// asks nothing but the edge and the report.
+func TestTheGatewayNeverDeletesItsRow(t *testing.T) {
+	na := &fakeNetworkAccess{}
+	r, _, _ := reporter(t, na, t.TempDir())
 	for i := 0; i < 3; i++ {
 		if err := r.Once(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(na.puts) != 0 || na.row || na.deletes != 1 {
-		t.Fatalf("standby: %d reports, row %v, %d deletes; want 0, false, 1", len(na.puts), na.row, na.deletes)
-	}
-	if _, ok := r.Reported(); ok {
-		t.Fatal("Reported says yes")
+	if len(na.puts) != 1 || na.others != 0 {
+		t.Fatalf("%d reports and %d other requests; want 1 and 0", len(na.puts), na.others)
 	}
 }
 
-// No row (404) and a network-access without the delete (405) are harmless;
-// any other answer is retried.
-func TestStandbyDeleteAnswers(t *testing.T) {
-	for _, c := range []struct {
-		status  int
-		wantErr bool
-	}{{http.StatusNotFound, false}, {http.StatusMethodNotAllowed, false}, {http.StatusForbidden, true}, {http.StatusBadGateway, true}} {
-		na := &fakeNetworkAccess{deleteStatus: c.status}
-		r, _, _ := reporter(t, na, t.TempDir())
-		r.Standby = true
-		err := r.Once(context.Background())
-		if (err != nil) != c.wantErr {
-			t.Errorf("%d: error %v, want error %v", c.status, err, c.wantErr)
-		}
-		_ = r.Once(context.Background())
-		want := 1
-		if c.wantErr {
-			want = 2
-		}
-		if na.deletes != want || len(na.puts) != 0 {
-			t.Errorf("%d: %d deletes, %d reports; want %d, 0", c.status, na.deletes, len(na.puts), want)
-		}
+// At start, with no key in the state volume: the edge is read until
+// network-access answers, a 503 is waited out.
+func TestNamedKeyWaitsForAnAnswer(t *testing.T) {
+	na := &fakeNetworkAccess{unavailable: 2, edgeKey: "K"}
+	srv := httptest.NewServer(na)
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, Application: "qits-gateway", Auth: bearer{}}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	public, found, err := NamedKey(context.Background(), c, time.Millisecond, time.Minute, log)()
+	if err != nil || !found || public != "K" || na.gets != 3 {
+		t.Fatalf("got %q %v %v after %d reads; want K after 3", public, found, err, na.gets)
+	}
+	na.unavailable = 1 << 20
+	if _, _, err := NamedKey(context.Background(), c, time.Millisecond, 20*time.Millisecond, log)(); err == nil {
+		t.Fatal("no answer within the bound, and no error")
 	}
 }

@@ -51,10 +51,9 @@ WORKDIR /work
 
 COPY --from=build --chown=1001:root /out/qits-gateway-service /work/qits-gateway-service
 
-# The mount points, created here so they are OWNED: docker seeds a fresh named volume from the
-# image's directory at the mount path, ownership included. /import/edge-wireguard is the private
-# edge's volume, mounted read-only from the cutover on.
-RUN mkdir -p /state /import/edge-wireguard && chown 1001:root /state && chmod 0770 /state
+# The mount point, created here so it is OWNED: docker seeds a fresh named volume from the
+# image's directory at the mount path, ownership included.
+RUN mkdir -p /state && chown 1001:root /state && chmod 0770 /state
 
 ENV HOME=/tmp
 EXPOSE 8080 47812/udp

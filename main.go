@@ -76,9 +76,13 @@ func run() error {
 	defer func() { stopExport(); <-exported }()
 
 	poller := &peers.Client{BaseURL: cfg.NetworkAccessURL, Application: cfg.Application, Auth: tokens}
+	reports := &report.Client{BaseURL: cfg.NetworkAccessURL, Application: cfg.Application, Auth: tokens}
 	g, err := app.Start(app.Options{
 		Config: cfg, Poller: poller,
-		Log: log, PeerLog: logs.Logger(peers.Logger), FlowLog: logs.Logger("qits.gateway.flow"),
+		// Asked only when the state volume holds no key: for two minutes,
+		// then the start fails and the task is started again.
+		Named: report.NamedKey(ctx, reports, 5*time.Second, 2*time.Minute, log),
+		Log:   log, PeerLog: logs.Logger(peers.Logger), FlowLog: logs.Logger("qits.gateway.flow"),
 	})
 	if err != nil {
 		return err
@@ -92,7 +96,7 @@ func run() error {
 	go func() { serveErr <- srv.ListenAndServe() }()
 
 	reporter := &report.Reporter{
-		Client: &report.Client{BaseURL: cfg.NetworkAccessURL, Application: cfg.Application, Auth: tokens},
+		Client: reports,
 		Key:    g.Key,
 		Fixed: report.Report{
 			ListenPort:    cfg.ListenPort,
@@ -104,12 +108,6 @@ func run() error {
 			RoutedCidrs:   cidrs(cfg),
 		},
 		Domain: cfg.Domain, Override: cfg.PublicAddress, Log: log,
-		Standby: !cfg.HoldsTunnel,
-	}
-	if cfg.HoldsTunnel {
-		log.Info("this deployment holds the tunnel", "decidedBy", cfg.HoldsTunnelBy)
-	} else {
-		log.Info("standby: this deployment does not hold the tunnel and never reports itself", "decidedBy", cfg.HoldsTunnelBy)
 	}
 	go reporter.Run(ctx)
 	go g.Run(ctx)

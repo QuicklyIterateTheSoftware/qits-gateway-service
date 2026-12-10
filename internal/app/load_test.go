@@ -59,12 +59,12 @@ func TestFlowsStayBoundedAndAreReleased(t *testing.T) {
 	const limit, tries = 48, 64
 	w := newWorld(t)
 	w.targets["tcp 10.231.0.7:9000"] = bulkService(t)
-	cfg := testConfig(t.TempDir(), t.TempDir())
+	cfg := testConfig(t.TempDir())
 	poller := &stubPoller{}
 	rec := &flows{}
 	log := testLogger(t)
 	g, err := Start(Options{
-		Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial,
+		Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
 		Log: log, PeerLog: log, FlowLog: log, UDPIdle: 2 * time.Second,
 		Limits:   forward.Limits{MaxTCP: limit, MaxUDP: limit, ShedIdle: time.Hour},
 		Pressure: func() bool { return false },
@@ -152,11 +152,11 @@ func TestFlowsStayBoundedAndAreReleased(t *testing.T) {
 func TestUDPSessionsAreBounded(t *testing.T) {
 	const limit = 8
 	w := newWorld(t)
-	cfg := testConfig(t.TempDir(), t.TempDir())
+	cfg := testConfig(t.TempDir())
 	poller := &stubPoller{}
 	log := testLogger(t)
 	g, err := Start(Options{
-		Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial,
+		Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
 		Log: log, PeerLog: log, FlowLog: log, UDPIdle: time.Hour,
 		Limits:   forward.Limits{MaxUDP: limit, ShedIdle: time.Hour},
 		Pressure: func() bool { return false },

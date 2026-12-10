@@ -2,10 +2,11 @@ package key
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 )
 
 func writeKey(t *testing.T, dir string, raw []byte) {
@@ -18,7 +19,7 @@ func writeKey(t *testing.T, dir string, raw []byte) {
 	}
 }
 
-func edgeKey(t *testing.T, seed byte) []byte {
+func someKey(t *testing.T, seed byte) []byte {
 	raw, err := generate()
 	if err != nil {
 		t.Fatal(err)
@@ -27,75 +28,108 @@ func edgeKey(t *testing.T, seed byte) []byte {
 	return raw
 }
 
-func TestImportsTheEdgeKey(t *testing.T) {
-	state, imp := t.TempDir(), t.TempDir()
-	edge := edgeKey(t, 1)
-	writeKey(t, imp, edge)
-	k, err := Load(state, imp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(k.Private) != string(edge) || k.Origin != Imported || k.Changed != "imported" || k.Reported {
-		t.Fatalf("got %+v", k)
-	}
-	// The copy is the gateway's from now on.
-	again, err := Load(state, t.TempDir())
-	if err != nil || string(again.Private) != string(edge) || again.Changed != "" {
-		t.Fatalf("second load: %+v, %v", again, err)
+// notAsked fails the test when the key's check asks network-access.
+func notAsked(t *testing.T) Named {
+	return func() (string, bool, error) {
+		t.Fatal("network-access was asked although the state volume holds a key")
+		return "", false, nil
 	}
 }
 
-func TestGeneratesWithoutAnEdgeKey(t *testing.T) {
+func names(public string, found bool, err error) Named {
+	return func() (string, bool, error) { return public, found, err }
+}
+
+// The live gateway: its state volume holds the key it took from the private
+// edge at the cutover, reported. It is kept, with no import volume and without
+// asking network-access.
+func TestTheStateKeyIsKeptWithoutTheEdgesVolume(t *testing.T) {
 	state := t.TempDir()
-	k, err := Load(state, filepath.Join(t.TempDir(), "absent"))
+	raw := someKey(t, 1)
+	writeKey(t, state, raw)
+	if err := os.WriteFile(filepath.Join(state, metaFile), []byte(`{"origin":"imported","reported":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k, err := Load(state, notAsked(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.Origin != Generated || k.Changed != "generated" || len(k.Private) != 32 {
+	if string(k.Private) != string(raw) || k.Origin != Imported || !k.Reported || k.Changed != "" {
+		t.Fatalf("got %+v", k)
+	}
+}
+
+// A key file without its record predates the record: it is the identity.
+func TestAKeyWithoutItsRecordIsTheIdentity(t *testing.T) {
+	state := t.TempDir()
+	raw := someKey(t, 2)
+	writeKey(t, state, raw)
+	k, err := Load(state, notAsked(t))
+	if err != nil || string(k.Private) != string(raw) || !k.Reported {
+		t.Fatalf("got %+v, %v", k, err)
+	}
+}
+
+// A cold boot: no key, and network-access names no edge. A key is generated
+// and kept from then on.
+func TestAColdBootGeneratesAKey(t *testing.T) {
+	state := t.TempDir()
+	k, err := Load(state, names("", false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Origin != Generated || k.Changed != "generated" || len(k.Private) != 32 || k.Reported {
 		t.Fatalf("got %+v", k)
 	}
 	pub, _ := Public(k.Private)
 	if pub != k.Public {
 		t.Fatalf("public key %s, want %s", k.Public, pub)
 	}
-}
-
-// The standby gateway generated a key and never reported it: at its cutover
-// the edge's key replaces it.
-func TestTheEdgeKeyReplacesAnUnreportedGeneratedKey(t *testing.T) {
-	state, imp := t.TempDir(), t.TempDir()
-	first, err := Load(state, imp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edge := edgeKey(t, 2)
-	writeKey(t, imp, edge)
-	k, err := Load(state, imp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(k.Private) != string(edge) || k.Changed != "replaced" || k.Origin != Imported {
-		t.Fatalf("got %+v (first %s)", k, first.Public)
+	again, err := Load(state, notAsked(t))
+	if err != nil || again.Public != k.Public || again.Changed != "" {
+		t.Fatalf("second load: %+v, %v", again, err)
 	}
 }
 
-// A reported key is the tunnel's identity: never replaced.
+// The state volume lost its key while network-access still renders every
+// config with one: a new key would cut off every peer, so none is made.
+func TestALostKeyIsNeverReplacedSilently(t *testing.T) {
+	state := t.TempDir()
+	_, err := Load(state, names("UX1HCFP1svQLMYtnaxqivGSWmVmFLPBVltU7AwaIpWw=", true, nil))
+	if !errors.Is(err, ErrKeyLost) || !strings.Contains(err.Error(), "UX1HCFP1svQLMYtnaxqivGSWmVmFLPBVltU7AwaIpWw=") {
+		t.Fatalf("error %v, want ErrKeyLost naming the key", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, keyFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a key was written: %v", err)
+	}
+}
+
+// Without an answer from network-access a cold boot cannot be told from a
+// lost key: nothing is generated.
+func TestNoAnswerGeneratesNothing(t *testing.T) {
+	state := t.TempDir()
+	_, err := Load(state, names("", false, errors.New("network-access answered 503")))
+	if err == nil || errors.Is(err, ErrKeyLost) || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("error %v, want the check's error", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, keyFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a key was written: %v", err)
+	}
+}
+
+// A reported key is the tunnel's identity: Load keeps it and its mark.
 func TestAReportedKeyIsKept(t *testing.T) {
-	state, imp := t.TempDir(), t.TempDir()
-	first, err := Load(state, imp)
+	state := t.TempDir()
+	first, err := Load(state, names("", false, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := first.MarkReported(); err != nil {
 		t.Fatal(err)
 	}
-	writeKey(t, imp, edgeKey(t, 3))
-	k, err := Load(state, imp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if k.Public != first.Public || k.Changed != "" || !k.Reported {
-		t.Fatalf("got %+v, want the reported key %s kept", k, first.Public)
+	k, err := Load(state, notAsked(t))
+	if err != nil || k.Public != first.Public || !k.Reported {
+		t.Fatalf("got %+v, %v; want the reported key %s kept", k, err, first.Public)
 	}
 }
 
@@ -104,31 +138,7 @@ func TestRefusesABrokenKey(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, keyFile), []byte("not a key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(state, t.TempDir()); err == nil {
+	if _, err := Load(state, notAsked(t)); err == nil {
 		t.Fatal("a broken key was accepted")
-	}
-}
-
-func TestEdgeEndpoints(t *testing.T) {
-	dir := t.TempDir()
-	body := `{"peers":[{"publicKey":"a","endpoint":"1.2.3.4:5"},{"publicKey":"b","endpoint":"[2001:db8::1]:51820"},` +
-		`{"publicKey":"c","endpoint":"bad"}],"savedAt":"2026-12-06T12:00:00Z","extra":1}`
-	if err := os.WriteFile(filepath.Join(dir, "endpoints.json"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, at, err := EdgeEndpoints(dir)
-	if err != nil || len(got) != 2 || got["a"] != "1.2.3.4:5" || got["b"] != "[2001:db8::1]:51820" ||
-		!at.Equal(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)) {
-		t.Fatalf("got %v %v %v", got, at, err)
-	}
-	got, _, err = EdgeEndpoints(t.TempDir())
-	if err != nil || got != nil {
-		t.Fatalf("a missing file: %v, %v", got, err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "endpoints.json"), []byte("{half"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got, _, err = EdgeEndpoints(dir); got != nil || err == nil {
-		t.Fatalf("an unreadable file: %v, %v", got, err)
 	}
 }

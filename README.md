@@ -34,8 +34,8 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
   peer. Every 10 s it reads the endpoints from the device and saves them when they changed.
 - **Reports itself.** `PUT /network-access/api/private-edges/{application}` with its key, public
   address (the apex A record, checked every 5 minutes), listen port, tunnel, MTU, domain and
-  `routedCidrs`. See "Standby and cutover" for when it does not, and for the standby gateway
-  deleting its own row.
+  `routedCidrs`. A key it never reported is reported only when network-access names no edge or
+  the same key; otherwise configs would name a key no peer knows. It never deletes its own row.
 - **Logs flows.** One record per flow on logger `qits.gateway.flow`, and one every 5 minutes for a
   long flow (`"interim": true`):
   `{start, end, peerId, peerName, peerKind, peerTunnelIp, peerEndpoint, proto, dstIp, dstPort,
@@ -87,45 +87,35 @@ on the node, on every start of the task (qits-3554).
 
 ## The key
 
-`/state/private.key` (base64 of 32 bytes, the edge's format) with its record in `/state/key.json`:
+`/state/private.key` (base64 of 32 bytes) with its record in `/state/key.json`, in the private
+volume `qits-gateway-state`. Every peer config names its public key, so it is the tunnel's identity.
 
-- no key yet: copy `/import/edge-wireguard/private.key` (the private edge's volume, read-only), or
-  generate one when there is none (a cold boot);
-- a generated key that was never reported gives way to the edge's key once the import volume holds
-  one;
-- a key that was reported is never replaced.
+- **A key in the state volume is used as it is.** The live key is the private edge's, which the
+  gateway copied there at the cutover (qits-3259). The edge's volume is no longer mounted or read
+  (qits-3261).
+- **No key there**: the gateway asks network-access (`GET /network-access/api/private-edge`) which
+  key it renders configs with.
+  - None (404, a cold boot): it generates a key and logs a WARN.
+  - One: the state volume lost the key, and a new key would cut off every peer. The gateway refuses
+    to start and names the key. Restore `private.key` from the node's volume. To start with a new
+    key on purpose, delete the row first (`qits network-access delete-edge`); every peer then needs
+    a new config.
+  - No answer: it asks again every 5 s for 2 minutes, then refuses to start. Nothing is generated.
 
-At boot it also reads the edge's `/import/edge-wireguard/endpoints.json`
-(`{"peers":[{"publicKey","endpoint"}],"savedAt"}`) and takes its endpoints where the file is newer
-than its own snapshot. `peers.json` has the same shape, plus each peer's id, kind, name and tunnel
-address, and the revision.
+At start it logs the key: `the WireGuard key from the state volume` with `publicKey`, `origin` and
+`reported`, then `the gateway is up` with `publicKey`.
 
-## Standby and cutover
+`peers.json` holds the peers: each peer's id, key, kind, name, tunnel address and last endpoint,
+and the revision.
 
-The standby deployment (`.config/qits/deployments.yml` today) declares no publish, no
-`takes_over_publishes_from` and no mount of the edge's volume. So it holds a generated key. It
-keeps the peers in step but no peer can reach it.
+**The only holder.** Since the private edge is retired (qits-3261) the gateway always holds the
+tunnel. There is no standby mode. The settings that chose it (`QITS_GATEWAY_HOLDS_TUNNEL`,
+`QITS_GATEWAY_IMPORT_DIR`) are refused at start. One task runs, `stop-first`, because two tasks with
+one key would fight over every peer's endpoint.
 
-**Standby is decided by the mount.** The gateway holds the tunnel only when
-`/import/edge-wireguard` is a mount point (`/proc/self/mountinfo`): only the cutover spec mounts the
-edge's volume there, together with the publish of 47812/udp. The setting
-`QITS_GATEWAY_HOLDS_TUNNEL=true|false` overrides the check. The start log says which it is and why.
-
-A standby gateway never reports, whatever its state volume says. At start it clears the key's
-reported mark and deletes its own row once (`DELETE /network-access/api/private-edges/{application}`).
-So a rollback of the cutover (the gateway redeployed standby) needs no manual step: network-access
-renders configs against the private edge again. No row (404) and a network-access without that API
-(405) are harmless; any other answer is retried.
-
-A gateway that holds the tunnel does not report a key it never reported while network-access names a
-private edge with another key: that report would make network-access render every config with a key
-no peer knows. It reports when network-access names no edge (a cold boot) or the same key.
-
-The cutover (T3.6) adds to `deployments.yml`: `publish_mode: host`, `publishes: 47812:47812/udp`,
-`takes_over_publishes_from: qits-edge-private` and
-`volumes: private:state:/state, shared:qits-edge-private-wireguard:/import/edge-wireguard:ro`. At
-that start the edge's key replaces the generated one, the edge's endpoints are read, the gateway
-starts the handshakes, and the report goes out because the keys match.
+`takes_over_publishes_from: qits-edge-private` stays in `deployments.yml` for now: the deployer
+records 47812/udp as taken over from the edge, and without the key it would give the port back to
+the retired edge.
 
 ## Why it imports no qits module
 
@@ -151,12 +141,11 @@ the gateway does not start. The rest have defaults:
 | `QITS_GATEWAY_DNS_ALIAS` | `<env>-qits-dns` |
 | `QITS_GATEWAY_DNS_PORT` | `5300` |
 | `QITS_GATEWAY_PUBLIC_ADDRESS` | none: the apex A record of `QITS_DOMAIN` |
-| `QITS_GATEWAY_STATE_DIR`, `QITS_GATEWAY_IMPORT_DIR` | `/state`, `/import/edge-wireguard` |
+| `QITS_GATEWAY_STATE_DIR` | `/state` |
 | `QITS_GATEWAY_HTTP_ADDR` | `:8080` |
 | `QITS_GATEWAY_POLL_WAIT` | `25s` |
 | `QITS_NETWORK_ACCESS_URL` | `https://network-access.qits.<domain>` |
 | `QITS_TELEMETRY_ENDPOINT` | `https://observability.qits.<domain>/observability/api/otel`; empty turns the export off |
-| `QITS_GATEWAY_HOLDS_TUNNEL` | none: holds the tunnel when `QITS_GATEWAY_IMPORT_DIR` is a mount point |
 | `QITS_GATEWAY_LOG_LEVEL` | `info` (`debug` adds wireguard-go's log) |
 
 ## Building and tests

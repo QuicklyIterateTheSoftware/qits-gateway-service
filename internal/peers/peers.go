@@ -104,9 +104,8 @@ func (m *Manager) Count() int {
 	return len(m.peers)
 }
 
-// Boot applies the snapshot. edge are the edge's endpoints (key.EdgeEndpoints),
-// used where they are newer than the snapshot.
-func (m *Manager) Boot(edge map[string]string, edgeAt time.Time) error {
+// Boot applies the snapshot.
+func (m *Manager) Boot() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.peers, m.byIP, m.booted = map[string]*entry{}, map[netip.Addr]*entry{}, time.Now()
@@ -127,12 +126,8 @@ func (m *Manager) Boot(edge map[string]string, edgeAt time.Time) error {
 	if kick <= 0 {
 		kick = 25
 	}
-	newer := edgeAt.After(snap.SavedAt)
 	set := 0
 	for _, s := range snap.Peers {
-		if e, ok := edge[s.PublicKey]; ok && (newer || s.Endpoint == "") {
-			s.Endpoint = e
-		}
 		en, err := m.apply(s, kick)
 		if err != nil {
 			m.Log.Warn("a saved peer could not be set", "peerId", s.PeerID, "error", err)

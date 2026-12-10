@@ -23,7 +23,7 @@ func TestDefaults(t *testing.T) {
 		c.DNSPort != 5300 || c.IdpURL != "https://idp.qits.example.test/idp" ||
 		c.NetworkAccessURL != "https://network-access.qits.example.test" ||
 		c.TelemetryEndpoint != "https://observability.qits.example.test/observability/api/otel" ||
-		c.StateDir != "/state" || c.ImportDir != "/import/edge-wireguard" || c.Application != "qits-gateway" {
+		c.StateDir != "/state" || c.Application != "qits-gateway" {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -64,48 +64,18 @@ func TestOpenTelemetryIdentity(t *testing.T) {
 	}
 }
 
-// Standby unless the edge's volume is mounted at the import directory; the
-// setting overrides the mount check.
-func TestHoldsTunnel(t *testing.T) {
-	base := map[string]string{
-		"QITS_DOMAIN": "example.test", "QITS_ENVIRONMENT": "dev",
-		"QITS_RESOURCE_IDP_CLIENT_ID": "id", "QITS_RESOURCE_IDP_CLIENT_SECRET": "secret",
-	}
-	table := "22 1 0:21 / / rw - overlay overlay rw\n" +
-		"25 22 8:1 /qits-gateway-state/_data /state rw - ext4 /dev/sda1 rw\n"
-	cases := []struct {
-		name   string
-		mounts string
-		setVal string
-		want   bool
-	}{
-		{"standby: no mount", table, "", false},
-		{"cutover: the edge's volume", table + "26 22 8:1 /qits-edge-private-wireguard/_data /import/edge-wireguard ro - ext4 /dev/sda1 rw\n", "", true},
-		{"a path with a space", table + "26 22 8:1 /v /import/edge\\040wireguard ro - ext4 /dev/sda1 rw\n", "", false},
-		{"the setting wins over a mount", table + "26 22 8:1 /v /import/edge-wireguard ro - ext4 /dev/sda1 rw\n", "false", false},
-		{"the setting wins over no mount", table, "true", true},
-	}
-	defer func(old func() ([]byte, error)) { mountInfo = old }(mountInfo)
-	for _, c := range cases {
-		mountInfo = func() ([]byte, error) { return []byte(c.mounts), nil }
-		m := map[string]string{}
-		for k, v := range base {
-			m[k] = v
+// The private edge is retired, and with it the mount that decided whether the
+// gateway holds the tunnel: the gateway always does. A setting of the old rule
+// left behind is refused, so nobody believes it still acts.
+func TestTheRetiredHolderSettingsAreRefused(t *testing.T) {
+	for _, name := range []string{"QITS_GATEWAY_HOLDS_TUNNEL", "QITS_GATEWAY_IMPORT_DIR"} {
+		_, err := load(env(map[string]string{
+			"QITS_DOMAIN": "example.test", "QITS_ENVIRONMENT": "dev",
+			"QITS_RESOURCE_IDP_CLIENT_ID": "id", "QITS_RESOURCE_IDP_CLIENT_SECRET": "secret",
+			name: "false",
+		}))
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: got %v, want a refusal naming it", name, err)
 		}
-		if c.setVal != "" {
-			m["QITS_GATEWAY_HOLDS_TUNNEL"] = c.setVal
-		}
-		got, err := load(env(m))
-		if err != nil || got.HoldsTunnel != c.want {
-			t.Errorf("%s: holds %v (%s), want %v; %v", c.name, got.HoldsTunnel, got.HoldsTunnelBy, c.want, err)
-		}
-	}
-	mountInfo = func() ([]byte, error) { return nil, fmt.Errorf("no /proc") }
-	if got, err := load(env(base)); err != nil || got.HoldsTunnel {
-		t.Errorf("an unreadable mount table must mean standby: %v %v", got.HoldsTunnel, err)
-	}
-	base["QITS_GATEWAY_HOLDS_TUNNEL"] = "maybe"
-	if _, err := load(env(base)); err == nil || !strings.Contains(err.Error(), "QITS_GATEWAY_HOLDS_TUNNEL") {
-		t.Errorf("a bad setting must refuse: %v", err)
 	}
 }

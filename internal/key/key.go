@@ -1,17 +1,17 @@
-// Package key keeps the gateway's WireGuard key in the state volume.
+// Package key keeps the gateway's WireGuard key in its state volume.
 //
-// The key must be the private edge's key, so every peer config stays valid
-// when the gateway takes the tunnel over. The rules:
+// Every peer config names the gateway's public key, so the key is the
+// tunnel's identity. The rules:
 //
-//   - no key in the state volume: copy the edge's key from the import volume
-//     (read-only), or generate one when there is none (a cold boot);
-//   - a generated key that was never reported to network-access gives way to
-//     the edge's key once the import volume holds one: that is the standby
-//     gateway, deployed without the edge's volume, at its cutover;
-//   - a key that was reported is the tunnel's identity and is never replaced,
-//     as long as the gateway holds the tunnel. A standby gateway (a rollback
-//     of the cutover) clears the mark with Forget: the private edge holds the
-//     tunnel again, so the edge's key is the identity.
+//   - a key in the state volume is used as it is, and network-access is not
+//     asked. The live key came from the private edge at the cutover
+//     (qits-3259) and has been in the state volume since; the edge's volume
+//     is no longer read (qits-3261);
+//   - no key in the state volume: network-access is asked which key it
+//     renders configs with. None (a cold boot): a key is generated. One: the
+//     state volume lost the key, and a new one would cut off every peer, so
+//     the gateway refuses to start (ErrKeyLost). No answer: nothing is
+//     generated, and the caller decides when to give up.
 package key
 
 import (
@@ -22,18 +22,25 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
-// Origins of a key.
+// Origins of a key. Imported is the private edge's key, taken at the cutover;
+// no key is imported any more.
 const (
 	Generated = "generated"
 	Imported  = "imported"
 )
+
+// Named answers which key network-access renders configs with: found is
+// false when it names none.
+type Named func() (publicKey string, found bool, err error)
+
+// ErrKeyLost: the state volume holds no key, while network-access renders
+// configs with one.
+var ErrKeyLost = errors.New("key: the state volume holds no WireGuard key, but network-access renders every config with one")
 
 // Key is the gateway's key.
 type Key struct {
@@ -45,7 +52,7 @@ type Key struct {
 	Origin string
 	// Reported is true once network-access took a report with this key.
 	Reported bool
-	// Changed says what Load did: "", "imported", "generated" or "replaced".
+	// Changed says what Load did: "" or "generated".
 	Changed string
 
 	stateDir string
@@ -61,39 +68,38 @@ const (
 	metaFile = "key.json"
 )
 
-// Load reads, imports or generates the key, as the package says.
-func Load(stateDir, importDir string) (*Key, error) {
+// Load reads the key from stateDir, or generates one when named says that
+// network-access names no key (a cold boot), as the package says.
+func Load(stateDir string, named Named) (*Key, error) {
 	own, ownErr := readKey(filepath.Join(stateDir, keyFile))
 	if ownErr != nil && !errors.Is(ownErr, fs.ErrNotExist) {
 		return nil, ownErr
 	}
-	imported, impErr := readKey(filepath.Join(importDir, keyFile))
-	if impErr != nil && !errors.Is(impErr, fs.ErrNotExist) {
-		return nil, fmt.Errorf("key: the edge's key: %w", impErr)
-	}
-	var m meta
-	if raw, err := os.ReadFile(filepath.Join(stateDir, metaFile)); err == nil {
-		if err := json.Unmarshal(raw, &m); err != nil {
-			return nil, fmt.Errorf("key: %s: %w", metaFile, err)
-		}
-	} else if own != nil {
-		// A key without its record predates it; treat it as the identity.
-		m = meta{Origin: Imported, Reported: true}
-	}
 	k := &Key{stateDir: stateDir}
-	switch {
-	case own == nil && imported != nil:
-		k.Private, k.Origin, k.Changed = imported, Imported, "imported"
-	case own == nil:
+	if own != nil {
+		var m meta
+		if raw, err := os.ReadFile(filepath.Join(stateDir, metaFile)); err == nil {
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return nil, fmt.Errorf("key: %s: %w", metaFile, err)
+			}
+		} else {
+			// A key without its record predates it; treat it as the identity.
+			m = meta{Origin: Imported, Reported: true}
+		}
+		k.Private, k.Origin, k.Reported = own, m.Origin, m.Reported
+	} else {
+		public, found, err := named()
+		if err != nil {
+			return nil, fmt.Errorf("key: the state volume holds no key, and network-access could not say whether it names one: %w", err)
+		}
+		if found {
+			return nil, fmt.Errorf("%w (%s): restore %s from the node's state volume; to start the tunnel with a new key, which every peer must fetch again, delete the gateway's row in network-access first", ErrKeyLost, public, filepath.Join(stateDir, keyFile))
+		}
 		raw, err := generate()
 		if err != nil {
 			return nil, err
 		}
 		k.Private, k.Origin, k.Changed = raw, Generated, "generated"
-	case m.Origin == Generated && !m.Reported && imported != nil && string(imported) != string(own):
-		k.Private, k.Origin, k.Changed = imported, Imported, "replaced"
-	default:
-		k.Private, k.Origin, k.Reported = own, m.Origin, m.Reported
 	}
 	pub, err := Public(k.Private)
 	if err != nil {
@@ -119,17 +125,6 @@ func (k *Key) MarkReported() error {
 	}
 	k.Reported = true
 	return k.save()
-}
-
-// Forget clears the reported mark: the gateway runs standby, so the private
-// edge holds the tunnel and its key is the identity again. It says whether
-// there was a mark to clear.
-func (k *Key) Forget() (bool, error) {
-	if !k.Reported {
-		return false, nil
-	}
-	k.Reported = false
-	return true, k.save()
 }
 
 func (k *Key) save() error {
@@ -183,42 +178,3 @@ func writeFile(path string, data []byte) error {
 
 // WriteFile is writeFile for the other state files.
 func WriteFile(path string, data []byte) error { return writeFile(path, data) }
-
-// EdgeEndpoints reads the edge's endpoints.json from the import volume: the
-// peers' last endpoints by public key, and when the edge saved them. The edge
-// writes {"peers":[{"publicKey","endpoint"}],"savedAt"} atomically; unknown
-// fields are ignored. A missing or unreadable file is no endpoints, and the
-// error says why it was unreadable.
-func EdgeEndpoints(importDir string) (map[string]string, time.Time, error) {
-	path := filepath.Join(importDir, "endpoints.json")
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, time.Time{}, nil
-	}
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	var doc struct {
-		Peers []struct {
-			PublicKey string `json:"publicKey"`
-			Endpoint  string `json:"endpoint"`
-		} `json:"peers"`
-		SavedAt time.Time `json:"savedAt"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, time.Time{}, fmt.Errorf("key: %s is unreadable: %w", path, err)
-	}
-	at := doc.SavedAt
-	if at.IsZero() {
-		if info, err := os.Stat(path); err == nil {
-			at = info.ModTime()
-		}
-	}
-	out := map[string]string{}
-	for _, p := range doc.Peers {
-		if _, err := netip.ParseAddrPort(p.Endpoint); err == nil && p.PublicKey != "" {
-			out[p.PublicKey] = p.Endpoint
-		}
-	}
-	return out, at, nil
-}
