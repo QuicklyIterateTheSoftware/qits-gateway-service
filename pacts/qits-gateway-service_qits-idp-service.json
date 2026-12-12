@@ -31,11 +31,17 @@
       ],
       "request": {
         "body": {
-          "content": "grant_type=client_credentials&audience=qits-platform",
+          "content": "audience=qits-platform&grant_type=client_credentials",
           "contentType": "application/x-www-form-urlencoded",
           "encoded": false
         },
         "generators": {
+          "body": {
+            "$.audience": {
+              "expression": "${audience}",
+              "type": "ProviderState"
+            }
+          },
           "header": {
             "Authorization": {
               "expression": "${authorization}",
@@ -52,6 +58,16 @@
           ]
         },
         "matchingRules": {
+          "body": {
+            "$.audience": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
           "header": {
             "Authorization": {
               "combine": "AND",
