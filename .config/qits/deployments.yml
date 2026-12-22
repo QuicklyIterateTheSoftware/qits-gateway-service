@@ -11,7 +11,8 @@ exposure: private
 health_path: /gateway/q/health/ready
 
 # STOP-FIRST: two tasks with one key would fight over every peer's endpoint. A release resets every
-# flow through the tunnel, so the gateway releases only when its own code changes.
+# flow through the tunnel. A release that ships the image already running keeps the task: the
+# platform builds with a fixed timestamp and the deployer compares digest and spec (qits-4730).
 update_order: stop-first
 stop_grace_period: 5s
 
