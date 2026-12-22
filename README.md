@@ -126,8 +126,10 @@ The contract tests are the module `contracts/`, which requires qits-integrations
 qits-idp-golden-masters. A bump moves only `contracts/go.mod`.
 
 Such a release ships the image that already runs: the platform builds images with a fixed
-timestamp, so the same binary and base give the same digest, and qits-deployments keeps the running
-task when the digest and the rest of the service are unchanged (qits-4730). The deployment is
+timestamp, so the same binary and base give the same layers, and qits-deployments keeps the running
+task when the image's layers and runtime config and the rest of the service are unchanged
+(qits-4730). The manifest digest is not compared: BuildKit's inline cache in the image config
+differs per build. The deployment is
 recorded with `[image unchanged since <version>; task kept]` and the tunnel stays up.
 
 ## Settings
