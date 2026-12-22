@@ -125,6 +125,11 @@ The idp client, the health probes and the log export are small standard-library 
 The contract tests are the module `contracts/`, which requires qits-integrations-golib and
 qits-idp-golden-masters. A bump moves only `contracts/go.mod`.
 
+Such a release ships the image that already runs: the platform builds images with a fixed
+timestamp, so the same binary and base give the same digest, and qits-deployments keeps the running
+task when the digest and the rest of the service are unchanged (qits-4730). The deployment is
+recorded with `[image unchanged since <version>; task kept]` and the tunnel stays up.
+
 ## Settings
 
 The deployer sets `QITS_DOMAIN`, `QITS_ENVIRONMENT`, `QITS_APPLICATION` and
