@@ -10,8 +10,9 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
 ## What it does
 
 - **Forwards flows.** It accepts a peer's TCP SYN only after its own dial to the destination
-  succeeded, and answers RST otherwise. A UDP session closes after 60 s without a datagram, a DNS
-  session (port 53) after 10 s. A peer's TCP connection ends about 2 minutes after the peer stops
+  succeeded, and answers RST otherwise. A UDP session closes after 60 s without a datagram. A DNS
+  session (port 53) closes 0.5 s after every query on it was answered, or 10 s after its last
+  datagram while a query still waits (qits-5358). A peer's TCP connection ends about 2 minutes after the peer stops
   answering (keepalive and user timeout). ICMP echo is answered for `100.96.0.1` only.
 
   | Destination | Goes to |
@@ -59,9 +60,15 @@ container's limit (`memory:` in `.config/qits/deployments.yml`):
   runtime's soft limit a fifth below it, at least 32 MiB below. A `GOMEMLIMIT` that is lower stays.
 - **Buffers per flow.** A TCP flow's send buffer is 512 KiB, its receive buffer 256 KiB, and
   neither grows past 512 KiB (gVisor's defaults: 1 MiB, growing to 4 MiB). A peer that reads slower
-  than a service sends fills the send buffer, so this bounds what one flow holds.
+  than a service sends fills the send buffer, so this bounds what one flow holds. A UDP session
+  holds two 64 KiB read buffers; a DNS session holds none while it waits, only one of a shared pool
+  while it relays an answer.
 - **Flow limits.** At most 1024 TCP flows and 512 UDP sessions. At the limit the flow idle longest
-  (no byte for 15 s) is reset to make room; with no idle flow the new one is refused.
+  (no byte for 15 s) is reset to make room; with no idle flow the new one is refused. For a new UDP
+  session, a DNS session whose queries were all answered is closed first. That is the normal end of
+  a lookup: its record says `ok`, and it does not count as shed. So only lookups that still wait
+  fill the limit: by itself it allows 34000 lookups per second at 15 ms an answer, but 51 per second
+  when no answer comes.
 - **Memory pressure.** When the live heap passes 75 % of the soft limit, new flows are refused and
   every second a tenth of the idle flows are reset, longest idle first.
 - A shed or refused flow has `result: shed` in the flow log. A WARN with the counts is logged at
@@ -165,6 +172,8 @@ through the gateway, and is refused on its other ports. It also restarts the gat
 that the saved peer is set and the gateway starts the handshake. `load_test.go` opens more flows
 than the limit to a service that sends without pause, to a peer that reads nothing: it checks the
 limit, the buffers per flow and the heap, and that all of it is freed when the flows close.
+`dns_test.go` makes 2000 lookups at 200 per second, each from a new port, and checks slow answers,
+the limit without answers, and queries that arrive while their port's session closes.
 
 The contract tests link libpact_ffi 0.5.12 (the ci-slot image has it in `/usr/local/lib`;
 elsewhere run with `CGO_LDFLAGS=-L<dir> LD_LIBRARY_PATH=<dir>`). Rewrite `pacts/` with

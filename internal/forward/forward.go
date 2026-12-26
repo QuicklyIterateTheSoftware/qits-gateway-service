@@ -14,7 +14,8 @@
 //
 // A TCP SYN is accepted only after the gateway's own dial succeeded; a failed
 // dial answers RST. A UDP session closes after UDPIdle without a datagram, a
-// DNS session (port 53) after DNSIdle. Limits bound the open flows.
+// DNS session (port 53) DNSLinger after its queries were answered, or DNSIdle
+// after its last datagram while one was not. Limits bound the open flows.
 package forward
 
 import (
@@ -32,6 +33,7 @@ import (
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -78,9 +80,17 @@ type Forwarder struct {
 	DialTimeout time.Duration
 	// UDPIdle closes a quiet UDP session; zero is 60 s.
 	UDPIdle time.Duration
-	// DNSIdle closes a quiet UDP session to port 53; zero is 10 s. A DNS
-	// client uses a new port for most queries, so these sessions are many.
+	// DNSIdle closes a quiet UDP session to port 53 while a query of it waits
+	// for its answer; zero is 10 s.
 	DNSIdle time.Duration
+	// DNSLinger closes a UDP session to port 53 once every query of it was
+	// answered; zero is 500 ms. A DNS client uses a new port for most queries,
+	// so these sessions are many.
+	DNSLinger time.Duration
+	// Stack is the stack the flows come from. A DNS session leaves it before
+	// it closes, so that a query arriving then opens a new session; nil skips
+	// that step.
+	Stack *stack.Stack
 	// Limits bound the open flows.
 	Limits Limits
 	// Pressure is true when the heap is near the memory limit: new flows are
@@ -367,10 +377,16 @@ func (f *Forwarder) UDP(req *udp.ForwarderRequest) {
 	}
 	flow := f.Flows.Start("udp", src, dst)
 	peer := gonet.NewUDPConn(&wq, ep)
-	go f.relayUDP(peer, ep, dst, flow, sl)
+	var dns *dnsSession
+	if dst.Port() == 53 {
+		dns = f.dnsSession(req, &wq, ep, peer, sl)
+	}
+	go f.relayUDP(peer, ep, dst, flow, sl, dns)
 }
 
-func (f *Forwarder) relayUDP(peer *gonet.UDPConn, ep tcpip.Endpoint, dst netip.AddrPort, flow *flowlog.Flow, sl *slot) {
+// relayUDP dials the session's destination and relays until the session ends.
+// dns is set for a session to port 53.
+func (f *Forwarder) relayUDP(peer *gonet.UDPConn, ep tcpip.Endpoint, dst netip.AddrPort, flow *flowlog.Flow, sl *slot, dns *dnsSession) {
 	defer f.release(sl)
 	defer peer.Close()
 	ctx := context.Background()
@@ -388,15 +404,14 @@ func (f *Forwarder) relayUDP(peer *gonet.UDPConn, ep tcpip.Endpoint, dst netip.A
 		return
 	}
 	defer upstream.Close()
+	if dns != nil {
+		dns.relay(upstream, flow.In, flow.Out)
+		flow.End(sl.result(flowlog.OK))
+		return
+	}
 	idle := f.UDPIdle
 	if idle <= 0 {
 		idle = 60 * time.Second
-	}
-	if dst.Port() == 53 {
-		idle = f.DNSIdle
-		if idle <= 0 {
-			idle = 10 * time.Second
-		}
 	}
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())

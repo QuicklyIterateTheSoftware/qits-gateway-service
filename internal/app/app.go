@@ -100,7 +100,7 @@ func Start(o Options) (*Gateway, error) {
 			DNSAlias: c.DNSAlias, DNSPort: c.DNSPort,
 		},
 		Lookup: o.Lookup, Dial: o.Dial, Flows: g.Flows, Log: o.Log, UDPIdle: o.UDPIdle,
-		Limits: o.Limits, Pressure: pressure,
+		Limits: o.Limits, Pressure: pressure, Stack: t.Stack,
 	}
 	t.Forward(g.Forwarder.TCP, g.Forwarder.UDP)
 	d, err := device.Up(t, o.Bind, k.Private, c.ListenPort, o.Log.With("component", "wireguard"))

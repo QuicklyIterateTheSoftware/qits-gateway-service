@@ -147,7 +147,8 @@ func TestFlowsStayBoundedAndAreReleased(t *testing.T) {
 	g.LogLoad()
 }
 
-// DNS sessions end after DNSIdle, and UDP sessions past the limit are
+// Sessions to port 53 whose queries get no answer that can be matched (these
+// are no DNS messages) end after DNSIdle, and UDP sessions past the limit are
 // dropped, not opened.
 func TestUDPSessionsAreBounded(t *testing.T) {
 	const limit = 8

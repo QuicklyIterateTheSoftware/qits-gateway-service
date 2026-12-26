@@ -11,8 +11,9 @@ import (
 )
 
 // Limits bound the flows the gateway holds at once (qits-3554). When a limit
-// is reached the gateway sheds load: it closes the flow that has been idle
-// longest, or refuses the new flow. It never grows past the limit.
+// is reached the gateway sheds load: for a UDP session it first closes a DNS
+// session whose queries were all answered; else it closes the flow that has
+// been idle longest, or refuses the new flow. It never grows past the limit.
 type Limits struct {
 	// MaxTCP and MaxUDP are the most open flows of each kind; zero is
 	// DefaultMaxTCP and DefaultMaxUDP.
@@ -22,7 +23,8 @@ type Limits struct {
 	ShedIdle time.Duration
 }
 
-// The default limits. A UDP session holds two 64 KiB read buffers.
+// The default limits. A UDP session holds two 64 KiB read buffers, one to port
+// 53 none while it waits (dns.go).
 const (
 	DefaultMaxTCP = 1024
 	DefaultMaxUDP = 512
@@ -52,6 +54,11 @@ type slot struct {
 	mu      sync.Mutex
 	abort   func()
 	queued  func() (int64, bool)
+	// answered is when the last open query of a DNS session was answered, in
+	// unix nanoseconds, or 0: another flow, or a query waits.
+	answered atomic.Int64
+	// yield ends a DNS session unless a query of it waits.
+	yield func() bool
 }
 
 func (s *slot) touch() { s.last.Store(time.Now().UnixNano()) }
@@ -87,6 +94,13 @@ func (b *blockWatch) CloseWrite() error {
 func (s *slot) attach(abort func(), queued func() (bytes int64, stalled bool)) {
 	s.mu.Lock()
 	s.abort, s.queued = abort, queued
+	s.mu.Unlock()
+}
+
+// attachYield makes a DNS session closable as soon as it is answered.
+func (s *slot) attachYield(yield func() bool) {
+	s.mu.Lock()
+	s.yield = yield
 	s.mu.Unlock()
 }
 
@@ -126,7 +140,7 @@ func (f *Forwarder) admit(proto string) *slot {
 		f.warn("refused a new flow: the heap is near the memory limit")
 		return nil
 	}
-	for range 2 {
+	for tries := 0; tries < 2; {
 		t.mu.Lock()
 		count := &t.udp
 		if proto == "tcp" {
@@ -144,9 +158,13 @@ func (f *Forwarder) admit(proto string) *slot {
 			return s
 		}
 		t.mu.Unlock()
+		if proto == "udp" && f.yieldDNS() {
+			continue // another flow may have taken the slot: look again
+		}
 		if f.shed(proto, 1) == 0 {
 			break
 		}
+		tries++
 	}
 	t.refused.Add(1)
 	f.warn("refused a new flow: the flow limit is reached and no flow is idle")
@@ -167,6 +185,36 @@ func (f *Forwarder) release(s *slot) {
 	} else {
 		t.udp--
 	}
+}
+
+// yieldDNS closes the DNS session that was answered longest ago, and returns
+// false when there is none. The client has its answers, so this is a normal
+// end of the flow: it is not logged or counted as shed.
+func (f *Forwarder) yieldDNS() bool {
+	t := &f.table
+	type cand struct {
+		s        *slot
+		answered int64
+	}
+	var done []cand
+	t.mu.Lock()
+	for s := range t.open {
+		if a := s.answered.Load(); a != 0 {
+			done = append(done, cand{s, a})
+		}
+	}
+	t.mu.Unlock()
+	sort.Slice(done, func(i, j int) bool { return done[i].answered < done[j].answered })
+	for _, c := range done {
+		c.s.mu.Lock()
+		yield := c.s.yield
+		c.s.mu.Unlock()
+		if yield() {
+			f.release(c.s)
+			return true
+		}
+	}
+	return false
 }
 
 // shed closes up to n flows of proto ("" is any) that are idle for at least
