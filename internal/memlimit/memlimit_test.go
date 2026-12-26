@@ -64,3 +64,16 @@ func TestApplyOnlyLowers(t *testing.T) {
 		t.Fatalf("heap read: %+v", Read())
 	}
 }
+
+func TestSockets(t *testing.T) {
+	dir := t.TempDir()
+	if n := Sockets(dir); n != 0 {
+		t.Fatalf("without memory.stat: %d", n)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.stat"), []byte("anon 5\nsock 4096\nshmem 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n := Sockets(dir); n != 4096 {
+		t.Fatalf("sockets: %d, want 4096", n)
+	}
+}

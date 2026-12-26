@@ -20,6 +20,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 
 	"qits.wohlben.eu/qits-gateway-service/internal/config"
@@ -198,13 +199,17 @@ func testConfig(state string) config.Config {
 	}
 }
 
-func startGateway(t *testing.T, cfg config.Config, w *world, poller peers.Poller, rec *flows) (*Gateway, int) {
+func startGateway(t *testing.T, cfg config.Config, w *world, poller peers.Poller, rec *flows, more ...func(*Options)) (*Gateway, int) {
 	t.Helper()
 	log := testLogger(t)
-	g, err := Start(Options{
+	o := Options{
 		Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
 		Log: log, PeerLog: log, FlowLog: log, UDPIdle: 2 * time.Second,
-	})
+	}
+	for _, f := range more {
+		f(&o)
+	}
+	g, err := Start(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,11 +344,16 @@ func newWorld(t *testing.T) *world {
 }
 
 func TestDataPlane(t *testing.T) {
+	t.Run("gVisor carries TCP", func(t *testing.T) { t.Parallel(); testDataPlane(t, nil) })
+	t.Run("the kernel carries TCP", func(t *testing.T) { t.Parallel(); testDataPlane(t, standInKernel) })
+}
+
+func testDataPlane(t *testing.T, kernel func(int) (tun.Device, net.Listener, error)) {
 	w := newWorld(t)
 	rec := &flows{}
 	cfg := testConfig(t.TempDir())
 	poller := &stubPoller{}
-	g, port := startGateway(t, cfg, w, poller, rec)
+	g, port := startGateway(t, cfg, w, poller, rec, func(o *Options) { o.KernelTCP = kernel })
 	defer g.Close()
 	peer := newTestPeer(t, g.Key.Public, port)
 	poller.answer = peer.answer()

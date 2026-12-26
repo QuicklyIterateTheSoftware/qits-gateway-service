@@ -4,8 +4,8 @@ The platform's WireGuard gateway (qits-3259). Peers (nodes, the companion, phone
 it, and it forwards their flows into `qits-private` from its own address there. Application:
 `qits-gateway`.
 
-WireGuard (wireguard-go) and the TCP/IP stack (gVisor netstack) both run in this one process. The
-container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
+WireGuard (wireguard-go) and a network stack (gVisor) run in this one process; the Linux kernel
+carries the peers' TCP connections (see "TCP through the kernel"). It runs as 1001, without sysctls.
 
 ## What it does
 
@@ -51,6 +51,25 @@ container needs no TUN device, no `NET_ADMIN`, no sysctl and no root.
   cold boot no snapshot is the empty set, so the gateway is ready without network-access. The
   probes are not in an OpenAPI document: the gateway serves no API.
 
+## TCP through the kernel
+
+The route to a peer may lose packets. gVisor has only reno and cubic, which slow down at each loss:
+at 2 % loss one download ran at 0.8 MB/s. The kernel has BBR and reached 21 MB/s in the same
+simulation (qits-5389). So `internal/kerneltcp` hands each accepted connection to the kernel:
+
+1. A peer's SYN goes to gVisor, and the gateway dials the service. When that fails, gVisor answers RST.
+2. Else the SYN goes to the kernel, through the TUN device `qits-tcp0`, and so do all later packets of
+   that connection. UDP, DNS over UDP and ICMP stay in gVisor.
+3. The kernel sees a stand-in address from `198.18.0.0/15` for each connection, and the gateway
+   rewrites the addresses both ways. The container needs no route, firewall rule or sysctl for this.
+
+The TUN device needs `NET_ADMIN` (`cap_add` in `.config/qits/deployments.yml`). The binary raises it
+by its file capability at start and gives it up before it takes a packet. When it is missing, the
+gateway warns "the kernel does not carry the peers' TCP connections" and gVisor carries them.
+
+The `load` record says which stack carries TCP (`tcpStack`: `kernel` or `gvisor`). BBR sends more
+packets again than cubic does; a high `tcpRetransmits` is no fault by itself.
+
 ## Memory
 
 The gateway holds every peer flow in its own memory (qits-3554). These rules keep it inside the
@@ -58,8 +77,10 @@ container's limit (`memory:` in `.config/qits/deployments.yml`):
 
 - **Soft limit.** At start it reads the cgroup limit (`/sys/fs/cgroup/memory.max`) and sets the Go
   runtime's soft limit a fifth below it, at least 32 MiB below. A `GOMEMLIMIT` that is lower stays.
-- **Buffers per flow.** A TCP flow's send buffer is 512 KiB, its receive buffer 256 KiB, and
-  neither grows past 512 KiB (gVisor's defaults: 1 MiB, growing to 4 MiB). A peer that reads slower
+- **Buffers per flow.** A TCP flow's send buffer is 512 KiB, its receive buffer 256 KiB. The kernel
+  counts its own overhead too and holds about 1.25 MiB for a flow whose peer does not read,
+  the buffer towards the service (128 KiB) included. In gVisor neither grows past 512 KiB (its
+  defaults: 1 MiB, growing to 4 MiB). A peer that reads slower
   than a service sends fills the send buffer, so this bounds what one flow holds. A UDP session
   holds two 64 KiB read buffers; a DNS session holds none while it waits, only one of a shared pool
   while it relays an answer.
@@ -69,14 +90,16 @@ container's limit (`memory:` in `.config/qits/deployments.yml`):
   a lookup: its record says `ok`, and it does not count as shed. So only lookups that still wait
   fill the limit: by itself it allows 34000 lookups per second at 15 ms an answer, but 51 per second
   when no answer comes.
-- **Memory pressure.** When the live heap passes 75 % of the soft limit, new flows are refused and
+- **Memory pressure.** When the live heap and the kernel's socket memory pass 75 % of the soft limit, new flows are refused and
   every second a tenth of the idle flows are reset, longest idle first.
 - A shed or refused flow has `result: shed` in the flow log. A WARN with the counts is logged at
   most every 10 s.
 - **Load log.** Every minute an INFO record `load` on `qits.gateway`: `tcpFlows`, `udpFlows`,
-  `bufferedBytes` (what waits to be read, plus the whole send buffer of each stalled flow),
+  `bufferedBytes` (what waits to be read or acknowledged; in gVisor the whole send buffer of each
+  stalled flow counts instead),
   `stalledFlows`, `heapLiveBytes`, `heapInUseBytes`, `runtimeBytes`, `goroutines`,
-  `memoryLimitBytes`, `shedTotal`, `refusedTotal`, `tcpSegmentsSent`, `tcpRetransmits`,
+  `socketBytes` (the kernel's), `memoryLimitBytes`, `shedTotal`, `refusedTotal`, `tcpStack`,
+  `tcpSegmentsSent`, `tcpRetransmits`,
   `tcpFastRetransmit`, `tcpSackRecovery`, `tcpTimeouts`, `tcpSpuriousRecovery`. The `tcp*` counters
   are cumulative since the start; `tcpRetransmits` ÷ `tcpSegmentsSent` between two records is the
   retransmit share of what the gateway sent to peers (qits-5360).

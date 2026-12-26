@@ -39,6 +39,7 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 
 	"qits.wohlben.eu/qits-gateway-service/internal/flowlog"
+	"qits.wohlben.eu/qits-gateway-service/internal/kerneltcp"
 )
 
 // Rules say where a flow goes.
@@ -91,6 +92,9 @@ type Forwarder struct {
 	// it closes, so that a query arriving then opens a new session; nil skips
 	// that step.
 	Stack *stack.Stack
+	// Kernel carries the accepted TCP connections (qits-5389); nil: gVisor
+	// carries them itself.
+	Kernel *kerneltcp.Device
 	// Limits bound the open flows.
 	Limits Limits
 	// Pressure is true when the heap is near the memory limit: new flows are
@@ -115,6 +119,11 @@ const (
 	keepaliveCount    = 4
 	userTimeout       = 2 * time.Minute
 )
+
+// upstreamBuffer bounds what the kernel holds of a service's answer that the
+// peer does not read; by itself it grows to 6 MiB. The services are less than
+// a millisecond away, so this still carries over 1 Gbit/s.
+const upstreamBuffer = 128 << 10
 
 type cached struct {
 	addr netip.Addr
@@ -231,9 +240,15 @@ func (f *Forwarder) TCP(req *tcp.ForwarderRequest) {
 	src := addrPort(id.RemoteAddress, id.RemotePort)
 	dst := addrPort(id.LocalAddress, id.LocalPort)
 	flow := f.Flows.Start("tcp", src, dst)
+	refuse := func() {
+		if f.Kernel != nil {
+			f.Kernel.Discard(src, dst)
+		}
+		req.Complete(true)
+	}
 	sl := f.admit("tcp")
 	if sl == nil {
-		req.Complete(true)
+		refuse()
 		flow.End(flowlog.Shed)
 		return
 	}
@@ -244,23 +259,71 @@ func (f *Forwarder) TCP(req *tcp.ForwarderRequest) {
 		flow.Alias(target.Alias)
 	}
 	if err != nil {
-		req.Complete(true)
+		refuse()
 		flow.End(resultOf(err))
 		return
 	}
 	upstream, err := f.dial(ctx, "tcp", target)
 	if err != nil {
-		req.Complete(true)
+		refuse()
 		flow.End(classify(err))
 		return
+	}
+	if tc, ok := upstream.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(upstreamBuffer)
+	}
+	peer, ok := f.acceptPeer(req, src, dst)
+	if !ok {
+		upstream.Close()
+		flow.End(flowlog.Reset)
+		return
+	}
+	sl.attach(func() {
+		// A reset frees the buffers at once; a close would keep sending them.
+		peer.Abort()
+		if tc, ok := upstream.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		upstream.Close()
+	}, func() (int64, bool) {
+		// A write to the peer that blocks means its send buffer is full.
+		stalled := sl.stalled()
+		return peer.held(stalled), stalled
+	})
+	in := func(n int64) { flow.In(n); sl.touch() }
+	out := func(n int64) { flow.Out(n); sl.touch() }
+	flow.End(sl.result(relayTCP(&blockWatch{Conn: peer, s: sl}, upstream, in, out)))
+}
+
+// peerConn is an accepted connection of a peer.
+type peerConn interface {
+	net.Conn
+	// Abort resets it.
+	Abort()
+	// held is the bytes the network stack holds for it; stalled: its send
+	// buffer is full.
+	held(stalled bool) int64
+}
+
+// acceptPeer completes the peer's handshake, in the kernel or in gVisor.
+func (f *Forwarder) acceptPeer(req *tcp.ForwarderRequest, src, dst netip.AddrPort) (peerConn, bool) {
+	if f.Kernel != nil {
+		taken := false
+		c, err := f.Kernel.Open(src, dst, func() { taken = true; req.Complete(false) })
+		if err != nil {
+			if !taken {
+				req.Complete(true)
+			}
+			return nil, false
+		}
+		c.Watch(keepaliveIdle, keepaliveInterval, keepaliveCount, userTimeout)
+		return kernelPeer{c}, true
 	}
 	var wq waiter.Queue
 	ep, tcpErr := req.CreateEndpoint(&wq)
 	if tcpErr != nil {
 		req.Complete(true)
-		upstream.Close()
-		flow.End(flowlog.Reset)
-		return
+		return nil, false
 	}
 	req.Complete(false)
 	ep.SocketOptions().SetKeepAlive(true)
@@ -269,28 +332,28 @@ func (f *Forwarder) TCP(req *tcp.ForwarderRequest) {
 	_ = ep.SetSockOpt(&interval)
 	_ = ep.SetSockOpt(&uto)
 	_ = ep.SetSockOptInt(tcpip.KeepaliveCountOption, keepaliveCount)
-	peer := gonet.NewTCPConn(&wq, ep)
-	sl.attach(func() {
-		// A reset frees the buffers at once; a close would keep sending them.
-		ep.Abort()
-		if tc, ok := upstream.(*net.TCPConn); ok {
-			_ = tc.SetLinger(0)
-		}
-		upstream.Close()
-	}, func() (int64, bool) {
-		// gVisor tells what waits to be read, not what waits to be sent. A
-		// write to the peer that blocks means its send buffer is full.
-		n, _ := ep.GetSockOptInt(tcpip.ReceiveQueueSizeOption)
-		bytes := int64(max(n, 0))
-		stalled := sl.stalled()
-		if stalled {
-			bytes += ep.SocketOptions().GetSendBufferSize()
-		}
-		return bytes, stalled
-	})
-	in := func(n int64) { flow.In(n); sl.touch() }
-	out := func(n int64) { flow.Out(n); sl.touch() }
-	flow.End(sl.result(relayTCP(&blockWatch{Conn: peer, s: sl}, upstream, in, out)))
+	return &stackPeer{TCPConn: gonet.NewTCPConn(&wq, ep), ep: ep}, true
+}
+
+type kernelPeer struct{ *kerneltcp.Conn }
+
+func (p kernelPeer) held(bool) int64 { return p.Queued() }
+
+type stackPeer struct {
+	*gonet.TCPConn
+	ep tcpip.Endpoint
+}
+
+func (p *stackPeer) Abort() { p.ep.Abort() }
+
+// held: gVisor tells what waits to be read, not what waits to be sent.
+func (p *stackPeer) held(stalled bool) int64 {
+	n, _ := p.ep.GetSockOptInt(tcpip.ReceiveQueueSizeOption)
+	bytes := int64(max(n, 0))
+	if stalled {
+		bytes += p.ep.SocketOptions().GetSendBufferSize()
+	}
+	return bytes
 }
 
 func resultOf(err error) string {

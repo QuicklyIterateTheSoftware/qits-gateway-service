@@ -1,5 +1,4 @@
-# qits-gateway-service: one static Go binary on UBI minimal. WireGuard and the TCP/IP stack run in
-# the process, so the container needs no NET_ADMIN, no sysctl and no root.
+# qits-gateway-service: one static Go binary on UBI minimal. It runs as 1001, with no sysctl.
 #
 # Build from the repository root:
 #
@@ -49,7 +48,13 @@ RUN GOPROXY=off go build -trimpath -ldflags '-s -w' -o /out/qits-gateway-service
 FROM registry.qits.${QITS_DOMAIN}/redhat/ubi9/ubi-minimal:9.6
 WORKDIR /work
 
-COPY --from=build --chown=1001:root /out/qits-gateway-service /work/qits-gateway-service
+COPY --from=build /out/qits-gateway-service /work/qits-gateway-service
+
+# NET_ADMIN ONLY FOR THE START (qits-5389): the binary makes a TUN device, so that the kernel sends
+# the peers' TCP traffic with BBR. MKNOD is for the device's node, which a container has none of. The
+# file capability only PERMITS them (+p, not +ep): the binary raises them for that step and then
+# gives them up, and it also starts when the deployment grants no NET_ADMIN.
+RUN setcap cap_net_admin,cap_mknod+p /work/qits-gateway-service
 
 # The mount point, created here so it is OWNED: docker seeds a fresh named volume from the
 # image's directory at the mount path, ownership included.

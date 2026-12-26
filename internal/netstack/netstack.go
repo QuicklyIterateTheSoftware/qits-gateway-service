@@ -1,7 +1,7 @@
 // Package netstack is the gateway's network stack: a gVisor TCP/IP stack in
-// this process, attached to WireGuard as its tun.Device. Packets never reach
-// the kernel's IP layer, so the gateway needs no TUN device, no NET_ADMIN and
-// no IP forwarding.
+// this process. It takes every SYN, UDP datagram and ICMP message of the
+// peers. Accepted TCP connections move to the kernel (internal/kerneltcp);
+// without NET_ADMIN they stay here.
 //
 // The stack runs in promiscuous mode with spoofing: it accepts a packet for
 // any destination and answers from that destination, so a forwarder can

@@ -25,11 +25,16 @@ volumes: private:state:/state
 publish_mode: host
 publishes: 47812:47812/udp
 
+# For the TUN device that lets the kernel send the peers' TCP traffic with BBR (qits-5389; owner
+# ruling 2026-12-26). It is a right in the container's own network namespace, and the gateway gives
+# it up once it has started. Without it the gateway runs, but downloads are slow on a lossy route.
+cap_add: NET_ADMIN
+
 # One Go process; WireGuard and the TCP/IP stack run in it. wireguard-go and
 # the gVisor netstack end every peer flow in this process: steady load is
 # ~145 MiB, and 125 MiB within 15 s of the home nodes reconnecting. 128m was
 # OOM-killed 32 times on 2026-12-07/08 (qits-3554). The gateway reads this
-# limit and keeps its heap below it: it sheds flows rather than grow past it
+# limit and keeps its heap and the kernel's buffers below it: it sheds flows rather than grow past it
 # (README.md, "Memory").
 memory: 512m
 

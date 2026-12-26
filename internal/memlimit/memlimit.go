@@ -103,9 +103,27 @@ func Read() Heap {
 	return Heap{Live: v(0), InUse: v(1), Total: v(2) - v(3), Goroutines: v(4)}
 }
 
-// Pressure is true when the live heap is above the share (0..1) of the soft
-// limit. Without a limit there is no pressure.
-func Pressure(share float64) bool {
+// Sockets is the kernel's socket memory in the container ("sock" in cgroup
+// v2's memory.stat under root); 0 when it is not told. It counts for the
+// container's limit like the heap (qits-5389).
+func Sockets(root string) int64 {
+	raw, err := os.ReadFile(filepath.Join(root, "memory.stat"))
+	if err != nil {
+		return 0
+	}
+	for line := range strings.Lines(string(raw)) {
+		if v, ok := strings.CutPrefix(line, "sock "); ok {
+			n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			return n
+		}
+	}
+	return 0
+}
+
+// Pressure is true when the live heap and extra, memory outside the heap, are
+// above the share (0..1) of the soft limit. Without a limit there is no
+// pressure.
+func Pressure(share float64, extra int64) bool {
 	limit := Limit()
 	if limit == math.MaxInt64 || limit <= 0 {
 		return false
@@ -115,5 +133,5 @@ func Pressure(share float64) bool {
 	if s[0].Value.Kind() != metrics.KindUint64 {
 		return false
 	}
-	return float64(s[0].Value.Uint64()) > share*float64(limit)
+	return float64(s[0].Value.Uint64())+float64(extra) > share*float64(limit)
 }
