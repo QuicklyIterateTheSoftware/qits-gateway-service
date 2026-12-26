@@ -76,7 +76,10 @@ container's limit (`memory:` in `.config/qits/deployments.yml`):
 - **Load log.** Every minute an INFO record `load` on `qits.gateway`: `tcpFlows`, `udpFlows`,
   `bufferedBytes` (what waits to be read, plus the whole send buffer of each stalled flow),
   `stalledFlows`, `heapLiveBytes`, `heapInUseBytes`, `runtimeBytes`, `goroutines`,
-  `memoryLimitBytes`, `shedTotal`, `refusedTotal`.
+  `memoryLimitBytes`, `shedTotal`, `refusedTotal`, `tcpSegmentsSent`, `tcpRetransmits`,
+  `tcpFastRetransmit`, `tcpSackRecovery`, `tcpTimeouts`, `tcpSpuriousRecovery`. The `tcp*` counters
+  are cumulative since the start; `tcpRetransmits` ÷ `tcpSegmentsSent` between two records is the
+  retransmit share of what the gateway sent to peers (qits-5360).
 
 ## Restarts and the host's conntrack table
 

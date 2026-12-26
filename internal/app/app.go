@@ -170,15 +170,20 @@ func (g *Gateway) runLoad(ctx context.Context) {
 }
 
 // LogLoad writes one "load" record: open flows, bytes the stack buffers for
-// them, the heap and the memory limit (qits-3554).
+// them, the heap and the memory limit (qits-3554), and the stack's TCP sender
+// counters, cumulative since the start (qits-5360).
 func (g *Gateway) LogLoad() {
 	st := g.Forwarder.Stats()
+	tcp := g.TUN.Stack.Stats().TCP
 	h := memlimit.Read()
 	g.log.Info("load",
 		"tcpFlows", st.TCP, "udpFlows", st.UDP, "bufferedBytes", st.Buffered, "stalledFlows", st.Stalled,
 		"heapLiveBytes", h.Live, "heapInUseBytes", h.InUse, "runtimeBytes", h.Total,
 		"goroutines", h.Goroutines, "memoryLimitBytes", memlimit.Limit(),
-		"shedTotal", st.Shed, "refusedTotal", st.Refused)
+		"shedTotal", st.Shed, "refusedTotal", st.Refused,
+		"tcpSegmentsSent", tcp.SegmentsSent.Value(), "tcpRetransmits", tcp.Retransmits.Value(),
+		"tcpFastRetransmit", tcp.FastRetransmit.Value(), "tcpSackRecovery", tcp.SACKRecovery.Value(),
+		"tcpTimeouts", tcp.Timeouts.Value(), "tcpSpuriousRecovery", tcp.SpuriousRecovery.Value())
 }
 
 // Close stops the device and the stack.
